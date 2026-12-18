@@ -7,6 +7,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.Map;
+import com.bcsystems.siga.mail.IonosMailClient;
 
 
 @RestControllerAdvice
@@ -48,6 +49,21 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(Map.of("error", ex.getMessage() == null ? "Solicitud inválida" : ex.getMessage()));
+    }
+
+    @ExceptionHandler(IonosMailClient.MailValidationException.class)
+    public ResponseEntity<Map<String, String>> handleMailValidation(IonosMailClient.MailValidationException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(IonosMailClient.MailNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleMailNotFound(IonosMailClient.MailNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+    }
+
+    @ExceptionHandler(IonosMailClient.MailConnectionException.class)
+    public ResponseEntity<Map<String, String>> handleMailConnection(IonosMailClient.MailConnectionException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", ex.getMessage()));
     }
 
     @ExceptionHandler(Exception.class)

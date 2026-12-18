@@ -7,6 +7,7 @@ import com.bcsystems.siga.exception.InvalidEntryException;
 import com.bcsystems.siga.repository.PersonaRepository;
 import com.bcsystems.siga.repository.RolRepository;
 import com.bcsystems.siga.repository.TokenRepository;
+import com.bcsystems.siga.mail.CorreoCuentaService;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -29,24 +30,28 @@ public class AuthService {
     private final JwtService jwtService;
     private final AuthenticationManager authenticationManager;
     private final RolRepository rolRepository;
+    private final CorreoCuentaService correoCuentaService;
 
     public AuthService(PersonaRepository personaRepository,
                        TokenRepository tokenRepository,
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
                        AuthenticationManager authenticationManager,
-                       RolRepository rolRepository) {
+                       RolRepository rolRepository,
+                       CorreoCuentaService correoCuentaService) {
         this.personaRepository = personaRepository;
         this.tokenRepository = tokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.authenticationManager = authenticationManager;
         this.rolRepository = rolRepository;
+        this.correoCuentaService = correoCuentaService;
     }
 
     @Transactional
     public AuthSession register(RegisterRequest request) {
-        if (personaRepository.existsByUsuarioIgnoreCase(request.usuario())) {
+        String usuario = correoCuentaService.normalizarCorreo(request.usuario());
+        if (personaRepository.existsByUsuarioIgnoreCase(usuario)) {
             throw new InvalidEntryException("El usuario ya existe");
         }
 
@@ -64,13 +69,14 @@ public class AuthService {
         Persona persona = Persona.builder()
                 .nombre(request.nombre())
                 .apellido(request.apellido())
-                .usuario(request.usuario())
+                .usuario(usuario)
                 .password(passwordEncoder.encode(request.password()))
                 .rol(rol)
                 .activa(true)
                 .build();
 
         persona = personaRepository.save(persona);
+        correoCuentaService.provisionar(persona, usuario, request.password(), "SISTEMA");
 
         Token token = jwtService.generateToken(persona);
         AuthSession session = prepararToken(token, persona);
@@ -80,14 +86,19 @@ public class AuthService {
 
     @Transactional
     public AuthSession login(LoginRequest request) {
-        authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(
-                        request.usuario(), request.password()
-                )
-        );
-
         Persona persona = personaRepository.findByUsuarioIgnoreCase(request.usuario())
                 .orElseThrow(() -> new InvalidEntryException("Credenciales inválidas"));
+
+        if (!Boolean.TRUE.equals(persona.getActiva())) throw new InvalidEntryException("Usuario inactivo");
+        if (correoCuentaService.tieneCuenta(persona.getIdPersona())) {
+            correoCuentaService.validarLogin(persona, request.password());
+            // Mantiene el proveedor local sincronizado para los flujos internos de Spring Security.
+            persona.setPassword(passwordEncoder.encode(request.password()));
+            personaRepository.save(persona);
+        } else {
+            // Compatibilidad temporal para usuarios existentes aún no migrados a IONOS.
+            authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(request.usuario(), request.password()));
+        }
 
         revokeAllTokens(persona);
 

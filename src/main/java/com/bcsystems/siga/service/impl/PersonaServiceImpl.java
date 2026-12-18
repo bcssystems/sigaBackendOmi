@@ -18,6 +18,7 @@ import com.bcsystems.siga.repository.RolRepository;
 import com.bcsystems.siga.service.AuditoriaService;
 import com.bcsystems.siga.service.HorarioLaboralService;
 import com.bcsystems.siga.service.PersonaService;
+import com.bcsystems.siga.mail.CorreoCuentaService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.core.Authentication;
@@ -44,6 +45,7 @@ public class PersonaServiceImpl implements PersonaService {
     private final PermisoAdicionalRepository permisoAdicionalRepository;
     private final TokenRepository tokenRepository;
     private final HorarioLaboralService horarioLaboralService;
+    private final CorreoCuentaService correoCuentaService;
 
     public PersonaServiceImpl(PersonaRepository personaRepository,
                                PasswordEncoder passwordEncoder,
@@ -52,7 +54,8 @@ public class PersonaServiceImpl implements PersonaService {
                                PermisoRepository permisoRepository,
                                PermisoAdicionalRepository permisoAdicionalRepository,
                                TokenRepository tokenRepository,
-                               HorarioLaboralService horarioLaboralService) {
+                               HorarioLaboralService horarioLaboralService,
+                               CorreoCuentaService correoCuentaService) {
         this.personaRepository = personaRepository;
         this.passwordEncoder = passwordEncoder;
         this.auditoriaService = auditoriaService;
@@ -61,6 +64,7 @@ public class PersonaServiceImpl implements PersonaService {
         this.permisoAdicionalRepository = permisoAdicionalRepository;
         this.tokenRepository = tokenRepository;
         this.horarioLaboralService = horarioLaboralService;
+        this.correoCuentaService = correoCuentaService;
     }
 
     @Override
@@ -85,7 +89,9 @@ public class PersonaServiceImpl implements PersonaService {
     @Transactional
     @Override
     public PersonaResponse crear(PersonaRequest request) {
-        String usuario = usuarioDisponible(generarUsuario(request.nombre(), request.apellido()));
+        String usuario = correoCuentaService.normalizarCorreo(request.usuario());
+        if (personaRepository.existsByUsuarioIgnoreCase(usuario)) throw new InvalidEntryException("El correo ya está en uso");
+        if (request.password() == null || request.password().isBlank()) throw new InvalidEntryException("La contraseña IONOS es obligatoria");
 
         Rol rol = rolRepository.findById(request.idRol())
                 .orElseThrow(() -> new InvalidEntryException("Rol no encontrado"));
@@ -107,6 +113,8 @@ public class PersonaServiceImpl implements PersonaService {
 
         persona = personaRepository.save(persona);
 
+        correoCuentaService.provisionar(persona, usuario, request.password(), obtenerUsuarioActual());
+
         if (request.permisosAdicionales() != null && !request.permisosAdicionales().isEmpty()) {
             guardarPermisosAdicionales(persona, request.permisosAdicionales());
         }
@@ -124,7 +132,9 @@ public class PersonaServiceImpl implements PersonaService {
         Persona persona = personaRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Persona no encontrada con id: " + id));
 
-        String usuario = request.usuario() == null || request.usuario().isBlank() ? persona.getUsuario() : request.usuario().trim();
+        String usuario = request.usuario() == null || request.usuario().isBlank()
+                || request.usuario().trim().equalsIgnoreCase(persona.getUsuario())
+                ? persona.getUsuario() : correoCuentaService.normalizarCorreo(request.usuario());
         if (personaRepository.existsByUsuarioIgnoreCaseAndIdPersonaNot(usuario, id)) {
             throw new InvalidEntryException("El usuario ya está en uso");
         }
@@ -141,6 +151,16 @@ public class PersonaServiceImpl implements PersonaService {
                 || (request.activa() != null && !request.activa().equals(persona.getActiva()))
                 || (request.password() != null && !request.password().isBlank());
 
+        boolean accountExists = correoCuentaService.tieneCuenta(id);
+        boolean accountDataChanged = !persona.getUsuario().equalsIgnoreCase(usuario)
+                || (request.password() != null && !request.password().isBlank());
+        if (accountDataChanged && (request.password() == null || request.password().isBlank())) {
+            throw new InvalidEntryException("Para cambiar el correo debes proporcionar la contraseña IONOS");
+        }
+        if (!accountExists && request.password() != null && !request.password().isBlank()) {
+            usuario = correoCuentaService.normalizarCorreo(usuario);
+        }
+
         persona.setNombre(request.nombre());
         persona.setApellido(request.apellido());
         persona.setUsuario(usuario);
@@ -153,6 +173,9 @@ public class PersonaServiceImpl implements PersonaService {
         horarioLaboralService.recalcularAsignado(persona);
 
         personaRepository.save(persona);
+        if (request.password() != null && !request.password().isBlank()) {
+            correoCuentaService.provisionar(persona, usuario, request.password(), obtenerUsuarioActual());
+        }
         if (securityChanged) tokenRepository.revokeAllByPersonaId(persona.getIdPersona());
 
         permisoAdicionalRepository.deleteByPersonaIdPersona(id);

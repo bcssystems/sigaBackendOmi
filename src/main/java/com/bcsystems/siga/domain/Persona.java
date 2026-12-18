@@ -42,7 +42,7 @@ public class Persona {
     @Column(nullable = false, updatable = false)
     private LocalDateTime fechaRegistro;
 
-    @Column(nullable = false, unique = true, length = 100)
+    @Column(nullable = false, unique = true, length = 180)
     private String usuario;
 
     @Column(length = 100)

@@ -109,6 +109,7 @@ public class DataSeedRunner implements CommandLineRunner {
                 "CANCELACIONES_VER",
                  "PROMOCIONES_VER",
                  "CONFIGURACION_VER",
+                 "CORREOS_VER", "CORREOS_ENVIAR",
                  "MAKER_VER",
                  "MAKER_COTIZACION_CREAR", "MAKER_COTIZACION_EDITAR",
                  "MAKER_PROYECTO_CREAR", "MAKER_PROYECTO_EDITAR",
@@ -155,7 +156,7 @@ public class DataSeedRunner implements CommandLineRunner {
                 for (Permiso p : nuevosPermisos) {
                     // Los permisos Maker se asignan de forma granular abajo;
                     // no deben terminar automáticamente en cada rol existente.
-                    if (esPermisoMaker(p)) continue;
+                    if (esPermisoMaker(p) || "CORREOS_GESTIONAR_CUENTAS".equals(p.getClave())) continue;
                     if (!permisosRol.contains(p)) {
                         permisosRol.add(p);
                         cambio = true;
@@ -350,6 +351,11 @@ public class DataSeedRunner implements CommandLineRunner {
                 new String[]{"PERSONAS_CREAR", "Crear Usuarios"},
                 new String[]{"PERSONAS_EDITAR", "Editar Usuarios"},
                 new String[]{"PERSONAS_ELIMINAR", "Eliminar Usuarios"}
+        ));
+        map.put("CORREOS", List.of(
+                new String[]{"CORREOS_VER", "Ver correo IONOS"},
+                new String[]{"CORREOS_ENVIAR", "Enviar correo IONOS"},
+                new String[]{"CORREOS_GESTIONAR_CUENTAS", "Gestionar cuentas de correo"}
         ));
         map.put("NOMINAS", List.of(
                 new String[]{"NOMINAS_VER", "Ver Nóminas"},
