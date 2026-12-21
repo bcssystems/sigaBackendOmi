@@ -43,7 +43,7 @@ public class AuthController {
         try {
             AuthSession session = authService.login(request);
             loginRateLimiter.clear(key);
-            return authenticatedResponse(session, response);
+            return authenticatedResponse(session, response, httpRequest);
         } catch (RuntimeException ex) {
             loginRateLimiter.recordFailure(key);
             throw ex;
@@ -52,24 +52,27 @@ public class AuthController {
 
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request,
-                                                 HttpServletResponse response) {
-        return authenticatedResponse(authService.register(request), response);
+                                                 HttpServletResponse response,
+                                                 HttpServletRequest httpRequest) {
+        return authenticatedResponse(authService.register(request), response, httpRequest);
     }
 
     @PostMapping("/refresh-token")
     public ResponseEntity<AuthResponse> refreshToken(
-            @CookieValue(value = "SIGA_REFRESH", required = false) String refreshToken,
-            HttpServletResponse response) {
-        return authenticatedResponse(authService.refreshToken(refreshToken), response);
+             @CookieValue(value = "SIGA_REFRESH", required = false) String refreshToken,
+             HttpServletResponse response,
+             HttpServletRequest httpRequest) {
+        return authenticatedResponse(authService.refreshToken(refreshToken), response, httpRequest);
     }
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(
-            @CookieValue(value = "SIGA_ACCESS", required = false) String accessToken,
-            @CookieValue(value = "SIGA_REFRESH", required = false) String refreshToken,
-            HttpServletResponse response) {
-        authService.logout(accessToken, refreshToken);
-        deleteCookies(response);
+             @CookieValue(value = "SIGA_ACCESS", required = false) String accessToken,
+             @CookieValue(value = "SIGA_REFRESH", required = false) String refreshToken,
+             HttpServletResponse response,
+             HttpServletRequest httpRequest) {
+         authService.logout(accessToken, refreshToken);
+         deleteCookies(response, httpRequest);
         return ResponseEntity.noContent().build();
     }
 
@@ -83,19 +86,32 @@ public class AuthController {
         return ResponseEntity.ok("{\"token\":\"" + token.getToken() + "\"}");
     }
 
-    private ResponseEntity<AuthResponse> authenticatedResponse(AuthSession session, HttpServletResponse response) {
-        addCookie(response, "SIGA_ACCESS", session.accessToken(), "/", 900);
-        addCookie(response, "SIGA_REFRESH", session.refreshToken(), "/api/v1/auth", 604800);
+    private ResponseEntity<AuthResponse> authenticatedResponse(AuthSession session, HttpServletResponse response, HttpServletRequest request) {
+        boolean secure = cookieSecure(request);
+        addCookie(response, "SIGA_ACCESS", session.accessToken(), "/", 900, secure);
+        addCookie(response, "SIGA_REFRESH", session.refreshToken(), "/api/v1/auth", 604800, secure);
         return ResponseEntity.ok(session.response());
     }
 
-    private void addCookie(HttpServletResponse response, String name, String value, String path, long maxAge) {
+    private void addCookie(HttpServletResponse response, String name, String value, String path, long maxAge, boolean secure) {
         response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(name, value)
-                .httpOnly(true).secure(secureCookies).sameSite(sameSite).path(path).maxAge(maxAge).build().toString());
+                .httpOnly(true).secure(secure).sameSite(sameSite).path(path).maxAge(maxAge).build().toString());
     }
 
-    private void deleteCookies(HttpServletResponse response) {
-        addCookie(response, "SIGA_ACCESS", "", "/", 0);
-        addCookie(response, "SIGA_REFRESH", "", "/api/v1/auth", 0);
+    private void deleteCookies(HttpServletResponse response, HttpServletRequest request) {
+        boolean secure = cookieSecure(request);
+        addCookie(response, "SIGA_ACCESS", "", "/", 0, secure);
+        addCookie(response, "SIGA_REFRESH", "", "/api/v1/auth", 0, secure);
+    }
+
+    private boolean cookieSecure(HttpServletRequest request) {
+        String forwardedProto = request.getHeader("X-Forwarded-Proto");
+        boolean httpsRequest = request.isSecure() || "https".equalsIgnoreCase(forwardedProto);
+        String host = request.getServerName();
+        boolean localRequest = "localhost".equalsIgnoreCase(host)
+                || "127.0.0.1".equals(host) || "::1".equals(host) || "[::1]".equals(host);
+        // En local HTTP no se pueden almacenar cookies Secure; en producción se conserva
+        // la configuración segura aunque exista un proxy que no reenvíe X-Forwarded-Proto.
+        return secureCookies && (!localRequest || httpsRequest);
     }
 }
