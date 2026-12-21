@@ -10,4 +10,5 @@ public class UsuarioHorarioController {
     public UsuarioHorarioController(HorarioLaboralService service){this.service=service;}
     @GetMapping @PreAuthorize("hasAuthority('PERSONAS_VER')") public Object obtener(@PathVariable Integer personaId){return service.asignado(personaId);}
     @PostMapping @PreAuthorize("hasAuthority('PERSONAS_EDITAR')") public ResponseEntity<?> asignar(@PathVariable Integer personaId,@RequestBody AsignarHorarioRequest r){return ResponseEntity.ok(service.asignar(personaId,r));}
+    @DeleteMapping @PreAuthorize("hasAuthority('PERSONAS_EDITAR')") public ResponseEntity<Void> desasignar(@PathVariable Integer personaId){service.desasignar(personaId);return ResponseEntity.noContent().build();}
 }

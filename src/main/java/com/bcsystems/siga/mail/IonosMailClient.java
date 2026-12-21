@@ -65,13 +65,8 @@ public class IonosMailClient {
                 if ((folder.getType() & Folder.HOLDS_MESSAGES) == 0) continue;
                 int total = 0;
                 int unread = 0;
-                try {
-                    folder.open(Folder.READ_ONLY);
-                    total = folder.getMessageCount();
-                    unread = folder.getUnreadMessageCount();
-                } finally {
-                    if (folder.isOpen()) folder.close(false);
-                }
+                total = Math.max(0, folder.getMessageCount());
+                unread = Math.max(0, folder.getUnreadMessageCount());
                 String fullName = folder.getFullName();
                 result.add(new MailFolder(fullName, etiquetaCarpeta(fullName), total, Math.max(0, unread), esCarpetaSistema(fullName)));
             }
@@ -80,6 +75,20 @@ public class IonosMailClient {
         } catch (MessagingException ex) {
             throw new MailConnectionException("No se pudieron cargar las carpetas del correo", ex);
         } finally {
+            cerrar(store);
+        }
+    }
+
+    public MailSummaryCount resumen(String correo, String password) {
+        Store store = abrirStoreSeguro(correo, password);
+        Folder inbox = null;
+        try {
+            inbox = abrirCarpeta(store, "INBOX", Folder.READ_ONLY);
+            return new MailSummaryCount(Math.max(0, inbox.getUnreadMessageCount()), Math.max(0, inbox.getMessageCount()));
+        } catch (MessagingException ex) {
+            throw new MailConnectionException("No se pudo consultar el resumen del correo", ex);
+        } finally {
+            cerrar(inbox);
             cerrar(store);
         }
     }
@@ -219,8 +228,37 @@ public class IonosMailClient {
             });
             MimeMessage message = construirMensaje(session, correo, envio, true);
             Transport.send(message);
+            guardarEnviados(correo, password, message);
         } catch (MessagingException | IOException ex) {
             throw new MailConnectionException("IONOS no pudo enviar el correo", ex);
+        }
+    }
+
+    private void guardarEnviados(String correo, String password, MimeMessage message) {
+        Store store = null;
+        Folder sent = null;
+        try {
+            store = abrirStore(correo, password);
+            sent = abrirCarpetaEnviados(store);
+            message.setFlag(Flags.Flag.SEEN, true);
+            sent.appendMessages(new Message[]{message});
+        } catch (MessagingException ex) {
+            // El envío SMTP ya fue exitoso; no se revierte por una falla de archivado.
+        } finally {
+            cerrar(sent);
+            cerrar(store);
+        }
+    }
+
+    private Folder abrirCarpetaEnviados(Store store) throws MessagingException {
+        try {
+            return abrirCarpetaPorTipo(store, 0, "Sent", "Sent Items", "Sent Messages", "Enviados", "INBOX.Sent", "INBOX/Enviados");
+        } catch (MailNotFoundException ex) {
+            // Algunos buzones IONOS no publican la carpeta especial en LIST; se crea el alias estándar.
+            Folder fallback = store.getFolder("Sent");
+            if (!fallback.exists()) fallback.create(Folder.HOLDS_MESSAGES);
+            fallback.open(Folder.READ_WRITE);
+            return fallback;
         }
     }
 
@@ -292,8 +330,38 @@ public class IonosMailClient {
     private MailSummary resumen(Folder folder, Message message) throws MessagingException, IOException {
         long uid = ((UIDFolder) folder).getUID(message);
         Address from = first(message.getFrom());
-        String body = extraerCuerpo(message).texto();
-        return new MailSummary(uid, folder.getFullName(), direccion(from), nombre(from), direcciones(message.getRecipients(Message.RecipientType.TO)), asunto(message), fecha(message), message.isSet(Flags.Flag.SEEN), !extraerCuerpo(message).adjuntos().isEmpty(), vistaPrevia(body));
+        String body = extraerTexto(message);
+        return new MailSummary(uid, folder.getFullName(), direccion(from), nombre(from), direcciones(message.getRecipients(Message.RecipientType.TO)), asunto(message), fecha(message), message.isSet(Flags.Flag.SEEN), contieneAdjuntos(message), vistaPrevia(body));
+    }
+
+    private String extraerTexto(Part part) throws MessagingException, IOException {
+        if (esAdjunto(part)) return "";
+        if (part.isMimeType("text/plain")) {
+            Object content = part.getContent();
+            return content == null ? "" : String.valueOf(content);
+        }
+        if (part.isMimeType("text/html")) {
+            Object content = part.getContent();
+            return content == null ? "" : String.valueOf(content).replaceAll("<[^>]*>", " ").replace("&nbsp;", " ");
+        }
+        if (part.isMimeType("multipart/*")) {
+            Multipart multipart = (Multipart) part.getContent();
+            StringBuilder text = new StringBuilder();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                String child = extraerTexto(multipart.getBodyPart(i));
+                if (!child.isBlank()) text.append(child).append('\n');
+            }
+            return text.toString();
+        }
+        return "";
+    }
+
+    private boolean contieneAdjuntos(Part part) throws MessagingException, IOException {
+        if (esAdjunto(part)) return true;
+        if (!part.isMimeType("multipart/*")) return false;
+        Multipart multipart = (Multipart) part.getContent();
+        for (int i = 0; i < multipart.getCount(); i++) if (contieneAdjuntos(multipart.getBodyPart(i))) return true;
+        return false;
     }
 
     private MailMessage detalle(Folder folder, Message message) throws MessagingException, IOException {
@@ -422,6 +490,7 @@ public class IonosMailClient {
     private void cerrar(Folder folder) { try { if (folder != null && folder.isOpen()) folder.close(false); } catch (MessagingException ignored) {} }
 
     public record MailFolder(String nombre, String etiqueta, int mensajes, int noLeidos, boolean sistema) {}
+    public record MailSummaryCount(int pendientes, int total) {}
     public record MailPage(List<MailSummary> contenido, int pagina, int tamano, boolean hayMas) {}
     public record MailSummary(long uid, String carpeta, String remitente, String remitenteNombre, String para, String asunto, LocalDateTime fecha, boolean leido, boolean tieneAdjuntos, String vistaPrevia) {}
     public record MailMessage(long uid, String carpeta, String remitente, String remitenteNombre, String para, String cc, String asunto, LocalDateTime fecha, boolean leido, String cuerpo, List<CorreoAdjuntoData> adjuntos) {}

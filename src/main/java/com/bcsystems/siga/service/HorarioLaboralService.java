@@ -59,6 +59,15 @@ public class HorarioLaboralService {
                 .vigenteHasta(request.vigenteHasta()).activo(true).build());
         recalcular(persona, horario); personas.save(persona); return assignment;
     }
+    @Transactional public void desasignar(Integer personaId) {
+        Persona persona = personas.findById(personaId).orElseThrow(() -> new NotFoundException("Usuario no encontrado"));
+        asignaciones.findFirstByPersonaIdPersonaAndActivoTrueOrderByIdUsuarioHorarioDesc(personaId).ifPresent(a -> {
+            a.setActivo(false);
+            asignaciones.save(a);
+        });
+        persona.setSueldoHora(BigDecimal.ZERO);
+        personas.save(persona);
+    }
     public UsuarioHorario asignado(Integer personaId) { return asignaciones.findFirstByPersonaIdPersonaAndActivoTrueOrderByIdUsuarioHorarioDesc(personaId).orElseThrow(() -> new NotFoundException("Horario no asignado")); }
     public UsuarioHorario asignadoPorUsuario(String username) {
         Persona persona = personas.findByUsuarioIgnoreCase(username).orElseThrow(() -> new NotFoundException("Usuario no encontrado"));

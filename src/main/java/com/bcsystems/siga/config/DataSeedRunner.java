@@ -153,10 +153,15 @@ public class DataSeedRunner implements CommandLineRunner {
                 permisosRol = new ArrayList<>(objetivo);
                 cambio = true;
             } else {
+                if (Boolean.TRUE.equals(rol.getEsSistema()) && permisosRol.removeIf(this::esPermisoExpediente)) {
+                    // Estos permisos no deben habilitarse automáticamente en roles operativos.
+                    // El administrador puede asignarlos de forma explícita desde Roles.
+                    cambio = true;
+                }
                 for (Permiso p : nuevosPermisos) {
                     // Los permisos Maker se asignan de forma granular abajo;
                     // no deben terminar automáticamente en cada rol existente.
-                    if (esPermisoMaker(p) || "CORREOS_GESTIONAR_CUENTAS".equals(p.getClave())) continue;
+                    if (esPermisoMaker(p) || esPermisoExpediente(p) || "CORREOS_GESTIONAR_CUENTAS".equals(p.getClave())) continue;
                     if (!permisosRol.contains(p)) {
                         permisosRol.add(p);
                         cambio = true;
@@ -187,6 +192,10 @@ public class DataSeedRunner implements CommandLineRunner {
     private boolean esPermisoMaker(Permiso permiso) {
         return permiso != null && ("MAKER".equalsIgnoreCase(permiso.getModulo())
                 || (permiso.getClave() != null && permiso.getClave().startsWith("MAKER_")));
+    }
+
+    private boolean esPermisoExpediente(Permiso permiso) {
+        return permiso != null && permiso.getClave() != null && permiso.getClave().startsWith("PERSONAS_DOCUMENTOS_");
     }
 
     private Set<Permiso> extraerPermisos(Map<String, List<String[]>> permisosPorModulo,
@@ -350,7 +359,10 @@ public class DataSeedRunner implements CommandLineRunner {
                 new String[]{"PERSONAS_VER", "Ver Usuarios"},
                 new String[]{"PERSONAS_CREAR", "Crear Usuarios"},
                 new String[]{"PERSONAS_EDITAR", "Editar Usuarios"},
-                new String[]{"PERSONAS_ELIMINAR", "Eliminar Usuarios"}
+                new String[]{"PERSONAS_ELIMINAR", "Eliminar Usuarios"},
+                new String[]{"PERSONAS_DOCUMENTOS_VER", "Ver expedientes de empleados"},
+                new String[]{"PERSONAS_DOCUMENTOS_SUBIR", "Subir y actualizar documentos de empleados"},
+                new String[]{"PERSONAS_DOCUMENTOS_ELIMINAR", "Eliminar documentos de empleados"}
         ));
         map.put("CORREOS", List.of(
                 new String[]{"CORREOS_VER", "Ver correo IONOS"},

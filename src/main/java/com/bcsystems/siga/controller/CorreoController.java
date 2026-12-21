@@ -36,6 +36,14 @@ public class CorreoController {
     @PreAuthorize("hasAuthority('CORREOS_VER')")
     public CorreoCuentaResponse cuenta(Authentication authentication) { return cuentaService.respuesta(authentication.getName()); }
 
+    @GetMapping("/resumen")
+    @PreAuthorize("hasAuthority('CORREOS_VER')")
+    public CorreoResumenResponse resumen(Authentication authentication) {
+        Credenciales c = credenciales(authentication);
+        var summary = mailClient.resumen(c.correo(), c.password());
+        return new CorreoResumenResponse(summary.pendientes(), summary.total());
+    }
+
     @GetMapping("/carpetas")
     @PreAuthorize("hasAuthority('CORREOS_VER')")
     public List<CorreoCarpetaResponse> carpetas(Authentication authentication) {
