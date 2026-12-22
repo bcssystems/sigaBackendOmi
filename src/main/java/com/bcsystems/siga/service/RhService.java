@@ -1,0 +1,221 @@
+package com.bcsystems.siga.service;
+
+import com.bcsystems.siga.domain.*;
+import com.bcsystems.siga.domain.en.*;
+import com.bcsystems.siga.dto.*;
+import com.bcsystems.siga.exception.InvalidEntryException;
+import com.bcsystems.siga.exception.NotFoundException;
+import com.bcsystems.siga.repository.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.stream.Collectors;
+
+@Service
+public class RhService {
+    private final AreaOrganizacionalRepository areas;
+    private final PuestoRepository puestos;
+    private final PersonaOrganizacionRepository organizacion;
+    private final PersonaRepository personas;
+    private final RolRepository roles;
+    private final FlujoAprobacionRepository flujos;
+    private final SolicitudRhRepository solicitudes;
+    private final SolicitudAprobacionRepository aprobaciones;
+    private final HoraExtraRepository horasExtras;
+    private final AuditoriaService auditoria;
+
+    public RhService(AreaOrganizacionalRepository areas, PuestoRepository puestos,
+                     PersonaOrganizacionRepository organizacion, PersonaRepository personas,
+                     RolRepository roles, FlujoAprobacionRepository flujos,
+                     SolicitudRhRepository solicitudes, SolicitudAprobacionRepository aprobaciones,
+                     HoraExtraRepository horasExtras, AuditoriaService auditoria) {
+        this.areas = areas; this.puestos = puestos; this.organizacion = organizacion; this.personas = personas;
+        this.roles = roles; this.flujos = flujos; this.solicitudes = solicitudes; this.aprobaciones = aprobaciones;
+        this.horasExtras = horasExtras; this.auditoria = auditoria;
+    }
+
+    public List<AreaOrganizacionalResponse> listarAreas() {
+        return areas.findByActivoTrueOrderByNombreAsc().stream().map(this::areaResponse).toList();
+    }
+
+    @Transactional
+    public AreaOrganizacionalResponse guardarArea(Integer id, AreaOrganizacionalRequest request) {
+        if (request.nombre() == null || request.nombre().isBlank()) throw new InvalidEntryException("El nombre del área es obligatorio");
+        AreaOrganizacional area = id == null ? new AreaOrganizacional() : areas.findById(id).orElseThrow(() -> new NotFoundException("Área no encontrada"));
+        area.setNombre(request.nombre().trim()); area.setCodigo(blankToNull(request.codigo())); area.setDescripcion(blankToNull(request.descripcion()));
+        area.setActivo(request.activo() == null || request.activo());
+        area.setAreaPadre(request.areaPadreId() == null ? null : areas.findById(request.areaPadreId()).orElseThrow(() -> new NotFoundException("Área padre no encontrada")));
+        area.setResponsable(request.responsableId() == null ? null : persona(request.responsableId()));
+        area = areas.save(area);
+        auditar("AREA_ORGANIZACIONAL", area.getIdArea(), id == null ? AccionAuditoria.CREACION.name() : AccionAuditoria.ACTUALIZACION.name(), "Área guardada: " + area.getNombre());
+        return areaResponse(area);
+    }
+
+    @Transactional
+    public void eliminarArea(Integer id) {
+        AreaOrganizacional area = areas.findById(id).orElseThrow(() -> new NotFoundException("Área no encontrada"));
+        area.setActivo(false); areas.save(area); auditar("AREA_ORGANIZACIONAL", id, AccionAuditoria.ELIMINACION.name(), "Área desactivada: " + area.getNombre());
+    }
+
+    public List<PuestoResponse> listarPuestos() { return puestos.findByActivoTrueOrderByNombreAsc().stream().map(p -> new PuestoResponse(p.getIdPuesto(), p.getNombre(), p.getDescripcion(), p.getActivo())).toList(); }
+
+    @Transactional
+    public PuestoResponse guardarPuesto(Integer id, PuestoRequest request) {
+        if (request.nombre() == null || request.nombre().isBlank()) throw new InvalidEntryException("El nombre del puesto es obligatorio");
+        Puesto puesto = id == null ? new Puesto() : puestos.findById(id).orElseThrow(() -> new NotFoundException("Puesto no encontrado"));
+        puesto.setNombre(request.nombre().trim()); puesto.setDescripcion(blankToNull(request.descripcion())); puesto.setActivo(request.activo() == null || request.activo());
+        puesto = puestos.save(puesto); return new PuestoResponse(puesto.getIdPuesto(), puesto.getNombre(), puesto.getDescripcion(), puesto.getActivo());
+    }
+
+    public List<OrganizacionPersonaResponse> listarOrganizacion() {
+        return organizacion.findByActivoTrueOrderByPersonaNombreAsc().stream().map(this::organizacionResponse).toList();
+    }
+
+    @Transactional
+    public OrganizacionPersonaResponse asignarOrganizacion(OrganizacionPersonaRequest request) {
+        Persona persona = persona(request.personaId());
+        PersonaOrganizacion registro = organizacion.findByPersonaIdPersona(persona.getIdPersona()).orElseGet(PersonaOrganizacion::new);
+        registro.setPersona(persona);
+        registro.setArea(request.areaId() == null ? null : areas.findById(request.areaId()).orElseThrow(() -> new NotFoundException("Área no encontrada")));
+        registro.setPuesto(request.puestoId() == null ? null : puestos.findById(request.puestoId()).orElseThrow(() -> new NotFoundException("Puesto no encontrado")));
+        registro.setFechaIngreso(request.fechaIngreso()); registro.setActivo(request.activo() == null || request.activo());
+        return organizacionResponse(organizacion.save(registro));
+    }
+
+    public List<FlujoAprobacionResponse> listarFlujos() { return flujos.findAll().stream().sorted(Comparator.comparing(FlujoAprobacion::getNombre)).map(this::flujoResponse).toList(); }
+
+    @Transactional
+    public FlujoAprobacionResponse guardarFlujo(Integer id, FlujoAprobacionRequest request) {
+        if (request.codigo() == null || request.codigo().isBlank() || request.nombre() == null || request.nombre().isBlank()) throw new InvalidEntryException("Código y nombre del flujo son obligatorios");
+        FlujoAprobacion flujo = id == null ? new FlujoAprobacion() : flujos.findById(id).orElseThrow(() -> new NotFoundException("Flujo no encontrado"));
+        flujo.setCodigo(request.codigo().trim().toUpperCase(Locale.ROOT)); flujo.setNombre(request.nombre().trim()); flujo.setTipoSolicitud(request.tipoSolicitud() == null ? "GENERAL" : request.tipoSolicitud().trim().toUpperCase(Locale.ROOT));
+        flujo.setDescripcion(blankToNull(request.descripcion())); flujo.setActivo(request.activo() == null || request.activo());
+        flujo.getPasos().clear();
+        if (request.pasos() == null || request.pasos().isEmpty()) throw new InvalidEntryException("El flujo debe tener al menos un aprobador");
+        for (FlujoPasoRequest p : request.pasos()) {
+            if (p.tipoAprobador() == null || p.referenciaId() == null) throw new InvalidEntryException("Cada paso debe tener un aprobador configurado");
+            flujo.getPasos().add(FlujoPaso.builder().flujo(flujo).orden(p.orden() == null ? flujo.getPasos().size() + 1 : p.orden()).nombre(p.nombre() == null || p.nombre().isBlank() ? "Aprobación" : p.nombre()).tipoAprobador(p.tipoAprobador()).referenciaId(p.referenciaId()).modo(p.modo() == null ? ModoAprobacion.UNO : p.modo()).aprobacionesRequeridas(p.aprobacionesRequeridas() == null || p.aprobacionesRequeridas() < 1 ? 1 : p.aprobacionesRequeridas()).build());
+        }
+        return flujoResponse(flujos.save(flujo));
+    }
+
+    @Transactional
+    public void eliminarFlujo(Integer id) { FlujoAprobacion flujo = flujos.findById(id).orElseThrow(() -> new NotFoundException("Flujo no encontrado")); flujo.setActivo(false); flujos.save(flujo); }
+
+    @Transactional
+    public SolicitudRhResponse crearSolicitud(String username, SolicitudRhRequest request) {
+        if (request == null || request.tipo() == null || request.tipo().isBlank()
+                || request.titulo() == null || request.titulo().isBlank() || request.flujoId() == null) {
+            throw new InvalidEntryException("Tipo, título y flujo son obligatorios");
+        }
+        Persona solicitante = persona(username);
+        FlujoAprobacion flujo = flujos.findById(request.flujoId()).orElseThrow(() -> new NotFoundException("Flujo no encontrado"));
+        if (!Boolean.TRUE.equals(flujo.getActivo()) || flujo.getPasos().isEmpty()) throw new InvalidEntryException("El flujo no está disponible");
+        if (!"GENERAL".equalsIgnoreCase(flujo.getTipoSolicitud())
+                && !flujo.getTipoSolicitud().equalsIgnoreCase(request.tipo().trim())) {
+            throw new InvalidEntryException("El flujo seleccionado no corresponde al tipo de solicitud");
+        }
+        SolicitudRh solicitud = SolicitudRh.builder().solicitante(solicitante).flujo(flujo).tipo(request.tipo().trim().toUpperCase(Locale.ROOT)).titulo(request.titulo().trim()).descripcion(blankToNull(request.descripcion())).fechaInicio(request.fechaInicio()).fechaFin(request.fechaFin()).minutos(request.minutos()).datosJson(request.datosJson()).estado(EstadoSolicitudRh.PENDIENTE_APROBACION).actualizadoEn(LocalDateTime.now()).build();
+        for (FlujoPaso paso : flujo.getPasos()) {
+            List<Persona> aprobadores = resolverAprobadores(paso);
+            if (aprobadores.isEmpty()) throw new InvalidEntryException("No hay usuarios configurados para el paso: " + paso.getNombre());
+            for (Persona aprobador : aprobadores) solicitud.getAprobaciones().add(SolicitudAprobacion.builder().solicitud(solicitud).aprobador(aprobador).orden(paso.getOrden()).nombrePaso(paso.getNombre()).modo(paso.getModo()).aprobacionesRequeridas(Math.min(paso.getAprobacionesRequeridas(), aprobadores.size())).estado(paso.getOrden().equals(flujo.getPasos().stream().map(FlujoPaso::getOrden).min(Integer::compareTo).orElse(1)) ? EstadoAprobacionRh.PENDIENTE : EstadoAprobacionRh.BLOQUEADA).build());
+        }
+        solicitud = solicitudes.save(solicitud); auditar("SOLICITUD_RH", solicitud.getIdSolicitud(), AccionAuditoria.CREACION.name(), "Solicitud creada: " + solicitud.getTitulo());
+        return solicitudResponse(solicitud);
+    }
+
+    public List<SolicitudRhResponse> listarSolicitudes(String username, boolean todas) {
+        Persona actual = persona(username);
+        return solicitudes.findAllByOrderByCreadoEnDesc().stream()
+                .filter(s -> todas
+                        || s.getSolicitante().getIdPersona().equals(actual.getIdPersona())
+                        || s.getAprobaciones().stream().anyMatch(a -> a.getAprobador().getIdPersona().equals(actual.getIdPersona())))
+                .map(this::solicitudResponse).toList();
+    }
+
+    @Transactional
+    public SolicitudRhResponse responderSolicitud(String username, Integer solicitudId, boolean aprobar, String comentario) {
+        Persona actual = persona(username); SolicitudRh solicitud = solicitudes.findById(solicitudId).orElseThrow(() -> new NotFoundException("Solicitud no encontrada"));
+        SolicitudAprobacion paso = solicitud.getAprobaciones().stream().filter(a -> a.getAprobador().getIdPersona().equals(actual.getIdPersona()) && a.getEstado() == EstadoAprobacionRh.PENDIENTE).findFirst().orElseThrow(() -> new InvalidEntryException("No tienes una aprobación pendiente para esta solicitud"));
+        paso.setComentario(blankToNull(comentario)); paso.setRespondidoEn(LocalDateTime.now()); paso.setEstado(aprobar ? EstadoAprobacionRh.APROBADA : EstadoAprobacionRh.RECHAZADA);
+        if (!aprobar) { solicitud.setEstado(EstadoSolicitudRh.RECHAZADA); solicitud.getAprobaciones().stream().filter(a -> a.getEstado() == EstadoAprobacionRh.PENDIENTE || a.getEstado() == EstadoAprobacionRh.BLOQUEADA).forEach(a -> a.setEstado(EstadoAprobacionRh.OMITIDA)); }
+        else avanzarSolicitud(solicitud, paso.getOrden());
+        solicitud.setActualizadoEn(LocalDateTime.now()); solicitudes.save(solicitud); auditar("SOLICITUD_RH", solicitudId, AccionAuditoria.ACTUALIZACION.name(), "Solicitud respondida por " + actual.getUsuario());
+        return solicitudResponse(solicitud);
+    }
+
+    @Transactional
+    public SolicitudRhResponse cancelarSolicitud(String username, Integer id) {
+        SolicitudRh solicitud = solicitudes.findById(id).orElseThrow(() -> new NotFoundException("Solicitud no encontrada"));
+        if (!solicitud.getSolicitante().getUsuario().equalsIgnoreCase(username)) throw new InvalidEntryException("Solo el solicitante puede cancelar esta solicitud");
+        if (solicitud.getEstado() != EstadoSolicitudRh.PENDIENTE_APROBACION) throw new InvalidEntryException("La solicitud ya no se puede cancelar");
+        solicitud.setEstado(EstadoSolicitudRh.CANCELADA); solicitud.getAprobaciones().stream().filter(a -> a.getEstado() == EstadoAprobacionRh.PENDIENTE || a.getEstado() == EstadoAprobacionRh.BLOQUEADA).forEach(a -> a.setEstado(EstadoAprobacionRh.OMITIDA));
+        return solicitudResponse(solicitudes.save(solicitud));
+    }
+
+    public List<HoraExtraResponse> listarHorasExtras(String username, boolean todas) {
+        Persona actual = persona(username);
+        return (todas ? horasExtras.findAllByOrderByFechaDescCreadoEnDesc() : horasExtras.findByPersonaIdPersonaOrderByFechaDesc(actual.getIdPersona())).stream().map(this::horaExtraResponse).toList();
+    }
+
+    @Transactional
+    public HoraExtraResponse crearHoraExtra(String username, HoraExtraRequest request) {
+        Persona actual = persona(username);
+        Persona persona = request.personaId() == null ? actual : persona(request.personaId());
+        if (!persona.getIdPersona().equals(actual.getIdPersona()) && !tieneAutoridad("RH_HORAS_EXTRAS_ADMIN")) {
+            throw new InvalidEntryException("Solo Recursos Humanos puede registrar horas para otro empleado");
+        }
+        if (request.fecha() == null || request.minutos() == null || request.minutos() <= 0 || request.compensacion() == null) throw new InvalidEntryException("Fecha, minutos y compensación son obligatorios");
+        HoraExtra hora = HoraExtra.builder().persona(persona).fecha(request.fecha()).minutos(request.minutos()).motivo(blankToNull(request.motivo())).compensacion(request.compensacion()).monto(request.monto()).fechaCompensacion(request.fechaCompensacion()).estado(EstadoHoraExtra.PENDIENTE).build();
+        return horaExtraResponse(horasExtras.save(hora));
+    }
+
+    @Transactional
+    public HoraExtraResponse responderHoraExtra(String username, Integer id, boolean aprobar) {
+        HoraExtra hora = horasExtras.findById(id).orElseThrow(() -> new NotFoundException("Hora extra no encontrada"));
+        Persona aprobador = persona(username); hora.setAprobador(aprobador); hora.setEstado(aprobar ? EstadoHoraExtra.APROBADA : EstadoHoraExtra.RECHAZADA);
+        return horaExtraResponse(horasExtras.save(hora));
+    }
+
+    private void avanzarSolicitud(SolicitudRh solicitud, Integer orden) {
+        List<SolicitudAprobacion> actuales = solicitud.getAprobaciones().stream().filter(a -> a.getOrden().equals(orden)).toList();
+        SolicitudAprobacion ejemplo = actuales.get(0);
+        long aprobadas = actuales.stream().filter(a -> a.getEstado() == EstadoAprobacionRh.APROBADA).count();
+        boolean terminado = ejemplo.getModo() == ModoAprobacion.UNO ? aprobadas >= 1 : aprobadas >= ejemplo.getAprobacionesRequeridas();
+        if (!terminado) return;
+        actuales.stream().filter(a -> a.getEstado() == EstadoAprobacionRh.PENDIENTE).forEach(a -> a.setEstado(EstadoAprobacionRh.OMITIDA));
+        Optional<Integer> siguiente = solicitud.getAprobaciones().stream().filter(a -> a.getOrden() > orden).map(SolicitudAprobacion::getOrden).min(Integer::compareTo);
+        if (siguiente.isEmpty()) { solicitud.setEstado(EstadoSolicitudRh.APROBADA); return; }
+        solicitud.getAprobaciones().stream().filter(a -> a.getOrden().equals(siguiente.get()) && a.getEstado() == EstadoAprobacionRh.BLOQUEADA).forEach(a -> a.setEstado(EstadoAprobacionRh.PENDIENTE));
+    }
+
+    private List<Persona> resolverAprobadores(FlujoPaso paso) {
+        return switch (paso.getTipoAprobador()) {
+            case PERSONA -> List.of(persona(paso.getReferenciaId()));
+            case ROL -> personas.findByRolIdRolAndActivaTrue(paso.getReferenciaId());
+            case RESPONSABLE_AREA -> areas.findById(paso.getReferenciaId()).map(AreaOrganizacional::getResponsable).filter(Objects::nonNull).map(List::of).orElse(List.of());
+        };
+    }
+
+    private Persona persona(Integer id) { return personas.findById(id).orElseThrow(() -> new NotFoundException("Empleado no encontrado")); }
+    private Persona persona(String username) { return personas.findByUsuarioIgnoreCase(username).orElseThrow(() -> new NotFoundException("Usuario no encontrado")); }
+    private String blankToNull(String value) { return value == null || value.isBlank() ? null : value.trim(); }
+    private String nombre(Persona p) { return p.getNombre() + " " + p.getApellido(); }
+    private void auditar(String entidad, Integer id, String accion, String detalle) { auditoria.registrar(entidad, id, accion, usuarioActual(), detalle); }
+    private String usuarioActual() { var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication(); return auth == null ? "SISTEMA" : auth.getName(); }
+    private boolean tieneAutoridad(String autoridad) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> autoridad.equals(a.getAuthority()));
+    }
+
+    private AreaOrganizacionalResponse areaResponse(AreaOrganizacional a) { return new AreaOrganizacionalResponse(a.getIdArea(), a.getNombre(), a.getCodigo(), a.getDescripcion(), a.getAreaPadre() == null ? null : a.getAreaPadre().getIdArea(), a.getAreaPadre() == null ? null : a.getAreaPadre().getNombre(), a.getResponsable() == null ? null : a.getResponsable().getIdPersona(), a.getResponsable() == null ? null : nombre(a.getResponsable()), a.getActivo()); }
+    private PuestoResponse puestoResponse(Puesto p) { return new PuestoResponse(p.getIdPuesto(), p.getNombre(), p.getDescripcion(), p.getActivo()); }
+    private OrganizacionPersonaResponse organizacionResponse(PersonaOrganizacion o) { return new OrganizacionPersonaResponse(o.getIdPersonaOrganizacion(), o.getPersona().getIdPersona(), nombre(o.getPersona()), o.getPersona().getUsuario(), o.getArea() == null ? null : o.getArea().getIdArea(), o.getArea() == null ? null : o.getArea().getNombre(), o.getPuesto() == null ? null : o.getPuesto().getIdPuesto(), o.getPuesto() == null ? null : o.getPuesto().getNombre(), o.getFechaIngreso(), o.getActivo()); }
+    private FlujoAprobacionResponse flujoResponse(FlujoAprobacion f) { return new FlujoAprobacionResponse(f.getIdFlujo(), f.getCodigo(), f.getNombre(), f.getTipoSolicitud(), f.getDescripcion(), f.getActivo(), f.getPasos().stream().sorted(Comparator.comparing(FlujoPaso::getOrden)).map(p -> new FlujoPasoResponse(p.getIdPaso(), p.getOrden(), p.getNombre(), p.getTipoAprobador(), p.getReferenciaId(), p.getModo(), p.getAprobacionesRequeridas())).toList()); }
+    private SolicitudRhResponse solicitudResponse(SolicitudRh s) { return new SolicitudRhResponse(s.getIdSolicitud(), s.getSolicitante().getIdPersona(), nombre(s.getSolicitante()), s.getTipo(), s.getTitulo(), s.getDescripcion(), s.getFechaInicio(), s.getFechaFin(), s.getMinutos(), s.getEstado(), s.getFlujo() == null ? null : s.getFlujo().getNombre(), s.getCreadoEn(), s.getAprobaciones().stream().map(a -> new SolicitudAprobacionResponse(a.getIdAprobacion(), a.getOrden(), a.getNombrePaso(), nombre(a.getAprobador()), a.getEstado(), a.getComentario(), a.getRespondidoEn())).toList()); }
+    private HoraExtraResponse horaExtraResponse(HoraExtra h) { return new HoraExtraResponse(h.getIdHoraExtra(), h.getPersona().getIdPersona(), nombre(h.getPersona()), h.getFecha(), h.getMinutos(), h.getMotivo(), h.getCompensacion(), h.getMonto(), h.getEstado(), h.getAprobador() == null ? null : nombre(h.getAprobador()), h.getFechaCompensacion(), h.getCreadoEn()); }
+}

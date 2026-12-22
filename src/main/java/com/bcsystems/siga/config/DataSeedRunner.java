@@ -24,6 +24,11 @@ public class DataSeedRunner implements CommandLineRunner {
             "MAKER_TAREA_CREAR", "MAKER_TAREA_EDITAR",
             "MAKER_STOCK_VER", "MAKER_STOCK_MOVIMIENTO",
             "MAKER_NOTIFICACIONES_VER", "MAKER_NOTIFICACIONES_EDITAR");
+    private static final Set<String> RH_USUARIO_PERMISSIONS = Set.of(
+            "RH_ORGANIZACION_VER",
+            "RH_SOLICITUDES_VER", "RH_SOLICITUDES_CREAR",
+            "RH_HORAS_EXTRAS_VER", "RH_HORAS_EXTRAS_CREAR",
+            "RH_COMPENDIO_VER", "RH_COMPENDIO_FIRMAR");
 
     private final PermisoRepository permisoRepository;
     private final RolRepository rolRepository;
@@ -113,9 +118,13 @@ public class DataSeedRunner implements CommandLineRunner {
                  "MAKER_VER",
                  "MAKER_COTIZACION_CREAR", "MAKER_COTIZACION_EDITAR",
                  "MAKER_PROYECTO_CREAR", "MAKER_PROYECTO_EDITAR",
-                 "MAKER_TAREA_CREAR", "MAKER_TAREA_EDITAR",
-                 "MAKER_STOCK_VER", "MAKER_STOCK_MOVIMIENTO",
-                 "MAKER_NOTIFICACIONES_VER", "MAKER_NOTIFICACIONES_EDITAR")));
+                  "MAKER_TAREA_CREAR", "MAKER_TAREA_EDITAR",
+                  "MAKER_STOCK_VER", "MAKER_STOCK_MOVIMIENTO",
+                  "MAKER_NOTIFICACIONES_VER", "MAKER_NOTIFICACIONES_EDITAR",
+                  "RH_ORGANIZACION_VER",
+                  "RH_SOLICITUDES_VER", "RH_SOLICITUDES_CREAR",
+                  "RH_HORAS_EXTRAS_VER", "RH_HORAS_EXTRAS_CREAR",
+                  "RH_COMPENDIO_VER", "RH_COMPENDIO_FIRMAR")));
 
         for (var entry : permisosPorRol.entrySet()) {
             String nombre = entry.getKey();
@@ -153,6 +162,9 @@ public class DataSeedRunner implements CommandLineRunner {
                 permisosRol = new ArrayList<>(objetivo);
                 cambio = true;
             } else {
+                if (permisosRol.removeIf(this::esPermisoRh)) {
+                    cambio = true;
+                }
                 if (Boolean.TRUE.equals(rol.getEsSistema()) && permisosRol.removeIf(this::esPermisoExpediente)) {
                     // Estos permisos no deben habilitarse automáticamente en roles operativos.
                     // El administrador puede asignarlos de forma explícita desde Roles.
@@ -161,7 +173,7 @@ public class DataSeedRunner implements CommandLineRunner {
                 for (Permiso p : nuevosPermisos) {
                     // Los permisos Maker se asignan de forma granular abajo;
                     // no deben terminar automáticamente en cada rol existente.
-                    if (esPermisoMaker(p) || esPermisoExpediente(p) || "CORREOS_GESTIONAR_CUENTAS".equals(p.getClave())) continue;
+                    if (esPermisoMaker(p) || esPermisoExpediente(p) || esPermisoRh(p) || "CORREOS_GESTIONAR_CUENTAS".equals(p.getClave())) continue;
                     if (!permisosRol.contains(p)) {
                         permisosRol.add(p);
                         cambio = true;
@@ -174,6 +186,15 @@ public class DataSeedRunner implements CommandLineRunner {
                         cambio = true;
                     }
                     for (String clave : makerObjetivo) {
+                        Permiso permiso = permisoMap.get(clave);
+                        if (permiso != null && !permisosRol.contains(permiso)) {
+                            permisosRol.add(permiso);
+                            cambio = true;
+                        }
+                    }
+                }
+                if (rol.getNombre().equalsIgnoreCase("USUARIO")) {
+                    for (String clave : RH_USUARIO_PERMISSIONS) {
                         Permiso permiso = permisoMap.get(clave);
                         if (permiso != null && !permisosRol.contains(permiso)) {
                             permisosRol.add(permiso);
@@ -196,6 +217,10 @@ public class DataSeedRunner implements CommandLineRunner {
 
     private boolean esPermisoExpediente(Permiso permiso) {
         return permiso != null && permiso.getClave() != null && permiso.getClave().startsWith("PERSONAS_DOCUMENTOS_");
+    }
+
+    private boolean esPermisoRh(Permiso permiso) {
+        return permiso != null && permiso.getClave() != null && permiso.getClave().startsWith("RH_");
     }
 
     private Set<Permiso> extraerPermisos(Map<String, List<String[]>> permisosPorModulo,
@@ -362,7 +387,24 @@ public class DataSeedRunner implements CommandLineRunner {
                 new String[]{"PERSONAS_ELIMINAR", "Eliminar Usuarios"},
                 new String[]{"PERSONAS_DOCUMENTOS_VER", "Ver expedientes de empleados"},
                 new String[]{"PERSONAS_DOCUMENTOS_SUBIR", "Subir y actualizar documentos de empleados"},
-                new String[]{"PERSONAS_DOCUMENTOS_ELIMINAR", "Eliminar documentos de empleados"}
+                 new String[]{"PERSONAS_DOCUMENTOS_ELIMINAR", "Eliminar documentos de empleados"}
+        ));
+        map.put("RH", List.of(
+                new String[]{"RH_ORGANIZACION_VER", "Ver organización y organigrama"},
+                new String[]{"RH_ORGANIZACION_ADMIN", "Administrar organización"},
+                new String[]{"RH_FLUJOS_VER", "Ver flujos de Recursos Humanos"},
+                new String[]{"RH_FLUJOS_ADMIN", "Administrar flujos de aprobación"},
+                new String[]{"RH_SOLICITUDES_VER", "Ver solicitudes de Recursos Humanos"},
+                new String[]{"RH_SOLICITUDES_CREAR", "Crear solicitudes de Recursos Humanos"},
+                new String[]{"RH_SOLICITUDES_APROBAR", "Aprobar solicitudes de Recursos Humanos"},
+                new String[]{"RH_SOLICITUDES_ADMIN", "Ver todas las solicitudes de Recursos Humanos"},
+                new String[]{"RH_HORAS_EXTRAS_VER", "Ver horas extras"},
+                new String[]{"RH_HORAS_EXTRAS_CREAR", "Registrar horas extras"},
+                new String[]{"RH_HORAS_EXTRAS_APROBAR", "Aprobar horas extras"},
+                new String[]{"RH_HORAS_EXTRAS_ADMIN", "Ver todas las horas extras"},
+                new String[]{"RH_COMPENDIO_VER", "Ver compendio documental"},
+                new String[]{"RH_COMPENDIO_ADMIN", "Administrar compendio documental"},
+                new String[]{"RH_COMPENDIO_FIRMAR", "Firmar documentos del compendio"}
         ));
         map.put("CORREOS", List.of(
                 new String[]{"CORREOS_VER", "Ver correo IONOS"},

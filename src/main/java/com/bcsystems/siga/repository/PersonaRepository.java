@@ -19,6 +19,8 @@ public interface PersonaRepository extends JpaRepository<Persona, Integer> {
 
     List<Persona> findByActivaTrueOrderByUsuarioAsc();
 
+    List<Persona> findByRolIdRolAndActivaTrue(Integer rolId);
+
     Page<Persona> findByActiva(Boolean activa, Pageable pageable);
 
     @Query("""
