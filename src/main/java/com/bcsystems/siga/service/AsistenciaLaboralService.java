@@ -21,12 +21,13 @@ import java.util.*;
 public class AsistenciaLaboralService {
     private final PersonaRepository personas; private final AsistenciaRepository asistencias; private final MarcajeRepository marcajes;
     private final EvidenciaAsistenciaRepository evidencias; private final DeduccionRepository deducciones; private final com.bcsystems.siga.repository.SucursalRepository sucursales; private final UsuarioHorarioRepository asignaciones;
-    private final HorarioLaboralService horarios; private final ConfiguracionService configuracion; private final Path uploadDir;
+    private final HorarioLaboralService horarios; private final ConfiguracionService configuracion; private final Path uploadDir; private final ZoneId attendanceZone;
     public AsistenciaLaboralService(PersonaRepository personas, AsistenciaRepository asistencias, MarcajeRepository marcajes,
                                      EvidenciaAsistenciaRepository evidencias, DeduccionRepository deducciones, com.bcsystems.siga.repository.SucursalRepository sucursales, UsuarioHorarioRepository asignaciones,
                                     HorarioLaboralService horarios, ConfiguracionService configuracion,
-                                    @Value("${app.attendance.upload.dir:./uploads/privados/asistencias}") String uploadDir) {
-        this.personas=personas; this.asistencias=asistencias; this.marcajes=marcajes; this.evidencias=evidencias; this.deducciones=deducciones; this.sucursales=sucursales; this.asignaciones=asignaciones; this.horarios=horarios; this.configuracion=configuracion; this.uploadDir=Paths.get(uploadDir).toAbsolutePath().normalize();
+                                     @Value("${app.attendance.upload.dir:./uploads/privados/asistencias}") String uploadDir,
+                                     @Value("${app.attendance.time-zone:America/Mexico_City}") String timeZone) {
+        this.personas=personas; this.asistencias=asistencias; this.marcajes=marcajes; this.evidencias=evidencias; this.deducciones=deducciones; this.sucursales=sucursales; this.asignaciones=asignaciones; this.horarios=horarios; this.configuracion=configuracion; this.uploadDir=Paths.get(uploadDir).toAbsolutePath().normalize(); this.attendanceZone=ZoneId.of(timeZone);
     }
     private Persona persona(String username) { return personas.findByUsuarioIgnoreCase(username).orElseThrow(() -> new NotFoundException("Usuario no encontrado")); }
     private int intConfig(String key, int def) { return configuracion.getValorInt(key, def); }
@@ -35,7 +36,7 @@ public class AsistenciaLaboralService {
     public MarcajeResponse marcar(String username, TipoMarcaje tipo, MultipartFile selfie, BigDecimal lat, BigDecimal lon, BigDecimal precision) {
         if (selfie == null || selfie.isEmpty()) throw new IllegalArgumentException("La selfie es obligatoria");
         if (lat == null || lon == null) throw new IllegalArgumentException("La ubicación es obligatoria");
-        Persona user=persona(username); LocalDateTime now=LocalDateTime.now(); LocalDate date=now.toLocalDate();
+        Persona user=persona(username); LocalDateTime now=LocalDateTime.now(attendanceZone); LocalDate date=now.toLocalDate();
         UsuarioHorario assignment=asignaciones.findFirstByPersonaIdPersonaAndActivoTrueOrderByIdUsuarioHorarioDesc(user.getIdPersona()).orElseThrow(() -> new IllegalArgumentException("No tienes un horario asignado"));
         if (assignment.getVigenteDesde()!=null && date.isBefore(assignment.getVigenteDesde())) throw new IllegalArgumentException("Tu horario aún no está vigente");
         if (assignment.getVigenteHasta()!=null && date.isAfter(assignment.getVigenteHasta())) throw new IllegalArgumentException("Tu horario ya no está vigente");
@@ -55,16 +56,27 @@ public class AsistenciaLaboralService {
         boolean inside=closest!=null && distance<=intConfig("asistenciaRadioMaximo",100);
         Marcaje mark=marcajes.save(Marcaje.builder().asistencia(attendance).tipo(tipo).marcadoEn(now).latitud(lat).longitud(lon).precisionMetros(precision).distanciaMetros(closest==null?null:distance).estadoUbicacion(inside?EstadoAsistencia.APROBADA:EstadoAsistencia.PENDIENTE).sucursal(closest).build());
         if(selfie!=null&&!selfie.isEmpty()) guardarEvidencia(selfie,mark,now);
-        attendance.setFueraDePunto(!inside); attendance.setEstado(inside?EstadoAsistencia.APROBADA:EstadoAsistencia.PENDIENTE);
-        if(tipo==TipoMarcaje.ENTRADA) attendance.setMinutosRetardo((int)Math.max(0,Duration.between(schedule.getEntrada(),now.toLocalTime()).toMinutes()-intConfig("asistenciaToleranciaEntrada",0)));
-        else attendance.setMinutosSalidaTemprana((int)Math.max(0,Duration.between(now.toLocalTime(),schedule.getSalida()).toMinutes()-intConfig("asistenciaToleranciaSalida",0)));
+        attendance.setFueraDePunto(Boolean.TRUE.equals(attendance.getFueraDePunto()) || !inside);
+        if (attendance.getEstado() != EstadoAsistencia.RECHAZADA) {
+            attendance.setEstado(Boolean.TRUE.equals(attendance.getFueraDePunto()) ? EstadoAsistencia.PENDIENTE : EstadoAsistencia.APROBADA);
+        }
+        if(tipo==TipoMarcaje.ENTRADA) attendance.setMinutosRetardo(calcularMinutosRetardo(schedule.getEntrada(), now.toLocalTime(), intConfig("asistenciaToleranciaEntrada",0)));
+        else attendance.setMinutosSalidaTemprana(calcularMinutosSalidaTemprana(schedule.getSalida(), now.toLocalTime(), intConfig("asistenciaToleranciaSalida",0)));
         asistencias.save(attendance);
         return new MarcajeResponse(attendance.getIdAsistencia(),mark.getIdMarcaje(),tipo,now,attendance.getEntrada(),attendance.getSalida(),mark.getDistanciaMetros(),mark.getEstadoUbicacion().name(),attendance.getEstado().name(),!inside,closest==null?null:closest.getNombre());
+    }
+    public static int calcularMinutosRetardo(LocalTime entradaProgramada, LocalTime entradaReal, int tolerancia) {
+        if (entradaProgramada == null || entradaReal == null || !entradaReal.isAfter(entradaProgramada)) return 0;
+        return (int) Math.max(0, Duration.between(entradaProgramada, entradaReal).toMinutes() - Math.max(0, tolerancia));
+    }
+    public static int calcularMinutosSalidaTemprana(LocalTime salidaProgramada, LocalTime salidaReal, int tolerancia) {
+        if (salidaProgramada == null || salidaReal == null || !salidaReal.isBefore(salidaProgramada)) return 0;
+        return (int) Math.max(0, Duration.between(salidaReal, salidaProgramada).toMinutes() - Math.max(0, tolerancia));
     }
     private void guardarEvidencia(MultipartFile file, Marcaje mark, LocalDateTime now){try{Files.createDirectories(uploadDir);String ext=".jpg";String original=file.getOriginalFilename();if(original!=null&&original.lastIndexOf('.')>=0)ext=original.substring(original.lastIndexOf('.')).replaceAll("[^a-zA-Z0-9.]","");String name=UUID.randomUUID()+ext;Path target=uploadDir.resolve(name).normalize();if(!target.startsWith(uploadDir))throw new IOException("Ruta inválida");file.transferTo(target);evidencias.save(EvidenciaAsistencia.builder().marcaje(mark).nombreArchivo(name).rutaArchivo(target.toString()).creadoEn(now).build());}catch(IOException e){throw new IllegalStateException("No se pudo guardar la evidencia",e);}}
     public List<Asistencia> propias(String username){return asistencias.findByPersonaIdPersonaOrderByFechaDesc(persona(username).getIdPersona());}
     public List<Asistencia> todas(){return asistencias.findAll();}
-    public Map<String,Object> tablero(String username){Persona p=persona(username);UsuarioHorario a=asignaciones.findFirstByPersonaIdPersonaAndActivoTrueOrderByIdUsuarioHorarioDesc(p.getIdPersona()).orElse(null);LocalDate today=LocalDate.now();DiaSemana day=DiaSemana.values()[today.getDayOfWeek().getValue()-1];HorarioDia jornada=a==null?null:a.getHorario().getDias().stream().filter(x->x.getDia()==day).findFirst().orElse(null);Asistencia actual=asistencias.findByPersonaIdPersonaAndFecha(p.getIdPersona(),today).orElse(null);boolean entrada=actual!=null&&actual.getEntrada()!=null,salida=actual!=null&&actual.getSalida()!=null,hayJornada=jornada!=null;return Map.of("asistencias",propias(username),"horario",a==null?Map.of():a,"horasLaboralesSemanales",a==null?BigDecimal.ZERO:horarios.horasSemanales(a.getHorario()),"tieneJornadaHoy",hayJornada,"tieneEntradaHoy",entrada,"tieneSalidaHoy",salida,"puedeRegistrarEntrada",hayJornada&&!entrada,"puedeRegistrarSalida",hayJornada&&entrada&&!salida);}
+    public Map<String,Object> tablero(String username){Persona p=persona(username);UsuarioHorario a=asignaciones.findFirstByPersonaIdPersonaAndActivoTrueOrderByIdUsuarioHorarioDesc(p.getIdPersona()).orElse(null);LocalDate today=LocalDate.now(attendanceZone);DiaSemana day=DiaSemana.values()[today.getDayOfWeek().getValue()-1];HorarioDia jornada=a==null?null:a.getHorario().getDias().stream().filter(x->x.getDia()==day).findFirst().orElse(null);Asistencia actual=asistencias.findByPersonaIdPersonaAndFecha(p.getIdPersona(),today).orElse(null);boolean entrada=actual!=null&&actual.getEntrada()!=null,salida=actual!=null&&actual.getSalida()!=null,hayJornada=jornada!=null;return Map.of("asistencias",propias(username),"horario",a==null?Map.of():a,"horasLaboralesSemanales",a==null?BigDecimal.ZERO:horarios.horasSemanales(a.getHorario()),"tieneJornadaHoy",hayJornada,"tieneEntradaHoy",entrada,"tieneSalidaHoy",salida,"puedeRegistrarEntrada",hayJornada&&!entrada,"puedeRegistrarSalida",hayJornada&&entrada&&!salida);}
     public List<EvidenciaResponse> evidencias(boolean pendientes){List<EvidenciaAsistencia> list=pendientes?evidencias.findByEstadoOrderByCreadoEnDesc(EstadoAsistencia.PENDIENTE):evidencias.findAllByOrderByCreadoEnDesc();return list.stream().map(e->{Marcaje m=e.getMarcaje();Asistencia a=m.getAsistencia();Persona p=a.getPersona();return new EvidenciaResponse(e.getIdEvidencia(),m.getIdMarcaje(),a.getIdAsistencia(),p.getIdPersona(),p.getNombre()+" "+p.getApellido(),m.getTipo(),m.getMarcadoEn(),m.getDistanciaMetros(),m.getEstadoUbicacion().name(),e.getEstado(),m.getSucursal()==null?null:m.getSucursal().getNombre());}).toList();}
     public Resource archivo(Integer id){EvidenciaAsistencia e=evidencias.findById(id).orElseThrow(()->new NotFoundException("Evidencia no encontrada"));Resource r=new FileSystemResource(e.getRutaArchivo());if(!r.exists()||!r.isReadable())throw new NotFoundException("Archivo no encontrado");return r;}
     @Transactional public EvidenciaAsistencia revisar(Integer id,boolean aprobar){EvidenciaAsistencia e=evidencias.findById(id).orElseThrow(()->new NotFoundException("Evidencia no encontrada"));e.setEstado(aprobar?EstadoAsistencia.APROBADA:EstadoAsistencia.RECHAZADA);Asistencia a=e.getMarcaje().getAsistencia();a.setEstado(aprobar&&e.getMarcaje().getEstadoUbicacion()==EstadoAsistencia.APROBADA?EstadoAsistencia.APROBADA:aprobar?EstadoAsistencia.PENDIENTE:EstadoAsistencia.RECHAZADA);asistencias.save(a);if(aprobar)generarDeduccionesPorAsistencia(a);if(!aprobar)cancelarDeduccionesPorAsistencia(a,e.getMarcaje().getTipo());return evidencias.save(e);}

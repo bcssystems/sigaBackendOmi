@@ -26,6 +26,7 @@ public class DataSeedRunner implements CommandLineRunner {
             "MAKER_NOTIFICACIONES_VER", "MAKER_NOTIFICACIONES_EDITAR");
     private static final Set<String> RH_USUARIO_PERMISSIONS = Set.of(
             "RH_ORGANIZACION_VER",
+            "RH_FLUJOS_VER",
             "RH_SOLICITUDES_VER", "RH_SOLICITUDES_CREAR",
             "RH_HORAS_EXTRAS_VER", "RH_HORAS_EXTRAS_CREAR",
             "RH_COMPENDIO_VER", "RH_COMPENDIO_FIRMAR");
@@ -122,6 +123,7 @@ public class DataSeedRunner implements CommandLineRunner {
                   "MAKER_STOCK_VER", "MAKER_STOCK_MOVIMIENTO",
                   "MAKER_NOTIFICACIONES_VER", "MAKER_NOTIFICACIONES_EDITAR",
                   "RH_ORGANIZACION_VER",
+                  "RH_FLUJOS_VER",
                   "RH_SOLICITUDES_VER", "RH_SOLICITUDES_CREAR",
                   "RH_HORAS_EXTRAS_VER", "RH_HORAS_EXTRAS_CREAR",
                   "RH_COMPENDIO_VER", "RH_COMPENDIO_FIRMAR")));

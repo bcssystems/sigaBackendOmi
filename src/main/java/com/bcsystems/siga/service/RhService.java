@@ -38,7 +38,11 @@ public class RhService {
     }
 
     public List<AreaOrganizacionalResponse> listarAreas() {
-        return areas.findByActivoTrueOrderByNombreAsc().stream().map(this::areaResponse).toList();
+        return listarAreas(false);
+    }
+
+    public List<AreaOrganizacionalResponse> listarAreas(boolean todas) {
+        return (todas ? areas.findAllByOrderByNombreAsc() : areas.findByActivoTrueOrderByNombreAsc()).stream().map(this::areaResponse).toList();
     }
 
     @Transactional
@@ -60,7 +64,14 @@ public class RhService {
         area.setActivo(false); areas.save(area); auditar("AREA_ORGANIZACIONAL", id, AccionAuditoria.ELIMINACION.name(), "Área desactivada: " + area.getNombre());
     }
 
-    public List<PuestoResponse> listarPuestos() { return puestos.findByActivoTrueOrderByNombreAsc().stream().map(p -> new PuestoResponse(p.getIdPuesto(), p.getNombre(), p.getDescripcion(), p.getActivo())).toList(); }
+    @Transactional
+    public void reactivarArea(Integer id) {
+        AreaOrganizacional area = areas.findById(id).orElseThrow(() -> new NotFoundException("Área no encontrada"));
+        area.setActivo(true); areas.save(area);
+    }
+
+    public List<PuestoResponse> listarPuestos() { return listarPuestos(false); }
+    public List<PuestoResponse> listarPuestos(boolean todas) { return (todas ? puestos.findAllByOrderByNombreAsc() : puestos.findByActivoTrueOrderByNombreAsc()).stream().map(p -> new PuestoResponse(p.getIdPuesto(), p.getNombre(), p.getDescripcion(), p.getActivo())).toList(); }
 
     @Transactional
     public PuestoResponse guardarPuesto(Integer id, PuestoRequest request) {
@@ -68,6 +79,19 @@ public class RhService {
         Puesto puesto = id == null ? new Puesto() : puestos.findById(id).orElseThrow(() -> new NotFoundException("Puesto no encontrado"));
         puesto.setNombre(request.nombre().trim()); puesto.setDescripcion(blankToNull(request.descripcion())); puesto.setActivo(request.activo() == null || request.activo());
         puesto = puestos.save(puesto); return new PuestoResponse(puesto.getIdPuesto(), puesto.getNombre(), puesto.getDescripcion(), puesto.getActivo());
+    }
+
+    @Transactional
+    public void eliminarPuesto(Integer id) {
+        Puesto puesto = puestos.findById(id).orElseThrow(() -> new NotFoundException("Puesto no encontrado"));
+        puesto.setActivo(false);
+        puestos.save(puesto);
+    }
+
+    @Transactional
+    public void reactivarPuesto(Integer id) {
+        Puesto puesto = puestos.findById(id).orElseThrow(() -> new NotFoundException("Puesto no encontrado"));
+        puesto.setActivo(true); puestos.save(puesto);
     }
 
     public List<OrganizacionPersonaResponse> listarOrganizacion() {
@@ -83,6 +107,14 @@ public class RhService {
         registro.setPuesto(request.puestoId() == null ? null : puestos.findById(request.puestoId()).orElseThrow(() -> new NotFoundException("Puesto no encontrado")));
         registro.setFechaIngreso(request.fechaIngreso()); registro.setActivo(request.activo() == null || request.activo());
         return organizacionResponse(organizacion.save(registro));
+    }
+
+    @Transactional
+    public void eliminarOrganizacion(Integer personaId) {
+        PersonaOrganizacion registro = organizacion.findByPersonaIdPersona(personaId)
+                .orElseThrow(() -> new NotFoundException("Asignación organizacional no encontrada"));
+        registro.setActivo(false);
+        organizacion.save(registro);
     }
 
     public List<FlujoAprobacionResponse> listarFlujos() { return flujos.findAll().stream().sorted(Comparator.comparing(FlujoAprobacion::getNombre)).map(this::flujoResponse).toList(); }
@@ -104,6 +136,9 @@ public class RhService {
 
     @Transactional
     public void eliminarFlujo(Integer id) { FlujoAprobacion flujo = flujos.findById(id).orElseThrow(() -> new NotFoundException("Flujo no encontrado")); flujo.setActivo(false); flujos.save(flujo); }
+
+    @Transactional
+    public void reactivarFlujo(Integer id) { FlujoAprobacion flujo = flujos.findById(id).orElseThrow(() -> new NotFoundException("Flujo no encontrado")); flujo.setActivo(true); flujos.save(flujo); }
 
     @Transactional
     public SolicitudRhResponse crearSolicitud(String username, SolicitudRhRequest request) {
@@ -169,14 +204,41 @@ public class RhService {
         if (!persona.getIdPersona().equals(actual.getIdPersona()) && !tieneAutoridad("RH_HORAS_EXTRAS_ADMIN")) {
             throw new InvalidEntryException("Solo Recursos Humanos puede registrar horas para otro empleado");
         }
-        if (request.fecha() == null || request.minutos() == null || request.minutos() <= 0 || request.compensacion() == null) throw new InvalidEntryException("Fecha, minutos y compensación son obligatorios");
+        validarHoraExtra(request);
         HoraExtra hora = HoraExtra.builder().persona(persona).fecha(request.fecha()).minutos(request.minutos()).motivo(blankToNull(request.motivo())).compensacion(request.compensacion()).monto(request.monto()).fechaCompensacion(request.fechaCompensacion()).estado(EstadoHoraExtra.PENDIENTE).build();
         return horaExtraResponse(horasExtras.save(hora));
     }
 
     @Transactional
+    public HoraExtraResponse actualizarHoraExtra(String username, Integer id, HoraExtraRequest request) {
+        Persona actual = persona(username);
+        HoraExtra hora = horasExtras.findById(id).orElseThrow(() -> new NotFoundException("Hora extra no encontrada"));
+        if (hora.getEstado() != EstadoHoraExtra.PENDIENTE) throw new InvalidEntryException("Solo se pueden editar horas pendientes");
+        if (!hora.getPersona().getIdPersona().equals(actual.getIdPersona()) && !tieneAutoridad("RH_HORAS_EXTRAS_ADMIN")) {
+            throw new InvalidEntryException("No puedes editar horas de otro empleado");
+        }
+        validarHoraExtra(request);
+        Persona persona = request.personaId() == null ? actual : persona(request.personaId());
+        if (!persona.getIdPersona().equals(actual.getIdPersona()) && !tieneAutoridad("RH_HORAS_EXTRAS_ADMIN")) {
+            throw new InvalidEntryException("Solo Recursos Humanos puede registrar horas para otro empleado");
+        }
+        hora.setPersona(persona); hora.setFecha(request.fecha()); hora.setMinutos(request.minutos()); hora.setMotivo(blankToNull(request.motivo())); hora.setCompensacion(request.compensacion()); hora.setMonto(request.monto()); hora.setFechaCompensacion(request.fechaCompensacion());
+        return horaExtraResponse(horasExtras.save(hora));
+    }
+
+    @Transactional
+    public void eliminarHoraExtra(String username, Integer id) {
+        Persona actual = persona(username);
+        HoraExtra hora = horasExtras.findById(id).orElseThrow(() -> new NotFoundException("Hora extra no encontrada"));
+        if (hora.getEstado() != EstadoHoraExtra.PENDIENTE) throw new InvalidEntryException("Solo se pueden eliminar horas pendientes");
+        if (!hora.getPersona().getIdPersona().equals(actual.getIdPersona()) && !tieneAutoridad("RH_HORAS_EXTRAS_ADMIN")) throw new InvalidEntryException("No puedes eliminar horas de otro empleado");
+        horasExtras.delete(hora);
+    }
+
+    @Transactional
     public HoraExtraResponse responderHoraExtra(String username, Integer id, boolean aprobar) {
         HoraExtra hora = horasExtras.findById(id).orElseThrow(() -> new NotFoundException("Hora extra no encontrada"));
+        if (hora.getEstado() != EstadoHoraExtra.PENDIENTE) throw new InvalidEntryException("Solo se pueden responder horas pendientes");
         Persona aprobador = persona(username); hora.setAprobador(aprobador); hora.setEstado(aprobar ? EstadoHoraExtra.APROBADA : EstadoHoraExtra.RECHAZADA);
         return horaExtraResponse(horasExtras.save(hora));
     }
@@ -203,6 +265,11 @@ public class RhService {
 
     private Persona persona(Integer id) { return personas.findById(id).orElseThrow(() -> new NotFoundException("Empleado no encontrado")); }
     private Persona persona(String username) { return personas.findByUsuarioIgnoreCase(username).orElseThrow(() -> new NotFoundException("Usuario no encontrado")); }
+    private void validarHoraExtra(HoraExtraRequest request) {
+        if (request == null || request.fecha() == null || request.minutos() == null || request.minutos() <= 0 || request.compensacion() == null) throw new InvalidEntryException("Fecha, minutos y compensación son obligatorios");
+        if (request.compensacion() == TipoCompensacionHoraExtra.DINERO && (request.monto() == null || request.monto().signum() < 0)) throw new InvalidEntryException("Indica un monto válido para la compensación monetaria");
+        if (request.compensacion() == TipoCompensacionHoraExtra.TIEMPO && request.fechaCompensacion() == null) throw new InvalidEntryException("Indica la fecha del tiempo compensatorio");
+    }
     private String blankToNull(String value) { return value == null || value.isBlank() ? null : value.trim(); }
     private String nombre(Persona p) { return p.getNombre() + " " + p.getApellido(); }
     private void auditar(String entidad, Integer id, String accion, String detalle) { auditoria.registrar(entidad, id, accion, usuarioActual(), detalle); }
@@ -216,6 +283,6 @@ public class RhService {
     private PuestoResponse puestoResponse(Puesto p) { return new PuestoResponse(p.getIdPuesto(), p.getNombre(), p.getDescripcion(), p.getActivo()); }
     private OrganizacionPersonaResponse organizacionResponse(PersonaOrganizacion o) { return new OrganizacionPersonaResponse(o.getIdPersonaOrganizacion(), o.getPersona().getIdPersona(), nombre(o.getPersona()), o.getPersona().getUsuario(), o.getArea() == null ? null : o.getArea().getIdArea(), o.getArea() == null ? null : o.getArea().getNombre(), o.getPuesto() == null ? null : o.getPuesto().getIdPuesto(), o.getPuesto() == null ? null : o.getPuesto().getNombre(), o.getFechaIngreso(), o.getActivo()); }
     private FlujoAprobacionResponse flujoResponse(FlujoAprobacion f) { return new FlujoAprobacionResponse(f.getIdFlujo(), f.getCodigo(), f.getNombre(), f.getTipoSolicitud(), f.getDescripcion(), f.getActivo(), f.getPasos().stream().sorted(Comparator.comparing(FlujoPaso::getOrden)).map(p -> new FlujoPasoResponse(p.getIdPaso(), p.getOrden(), p.getNombre(), p.getTipoAprobador(), p.getReferenciaId(), p.getModo(), p.getAprobacionesRequeridas())).toList()); }
-    private SolicitudRhResponse solicitudResponse(SolicitudRh s) { return new SolicitudRhResponse(s.getIdSolicitud(), s.getSolicitante().getIdPersona(), nombre(s.getSolicitante()), s.getTipo(), s.getTitulo(), s.getDescripcion(), s.getFechaInicio(), s.getFechaFin(), s.getMinutos(), s.getEstado(), s.getFlujo() == null ? null : s.getFlujo().getNombre(), s.getCreadoEn(), s.getAprobaciones().stream().map(a -> new SolicitudAprobacionResponse(a.getIdAprobacion(), a.getOrden(), a.getNombrePaso(), nombre(a.getAprobador()), a.getEstado(), a.getComentario(), a.getRespondidoEn())).toList()); }
+    private SolicitudRhResponse solicitudResponse(SolicitudRh s) { return new SolicitudRhResponse(s.getIdSolicitud(), s.getSolicitante().getIdPersona(), nombre(s.getSolicitante()), s.getTipo(), s.getTitulo(), s.getDescripcion(), s.getFechaInicio(), s.getFechaFin(), s.getMinutos(), s.getEstado(), s.getFlujo() == null ? null : s.getFlujo().getNombre(), s.getCreadoEn(), s.getAprobaciones().stream().map(a -> new SolicitudAprobacionResponse(a.getIdAprobacion(), a.getOrden(), a.getNombrePaso(), nombre(a.getAprobador()), a.getAprobador().getUsuario(), a.getEstado(), a.getComentario(), a.getRespondidoEn())).toList()); }
     private HoraExtraResponse horaExtraResponse(HoraExtra h) { return new HoraExtraResponse(h.getIdHoraExtra(), h.getPersona().getIdPersona(), nombre(h.getPersona()), h.getFecha(), h.getMinutos(), h.getMotivo(), h.getCompensacion(), h.getMonto(), h.getEstado(), h.getAprobador() == null ? null : nombre(h.getAprobador()), h.getFechaCompensacion(), h.getCreadoEn()); }
 }

@@ -40,8 +40,13 @@ public class CompendioService {
     }
 
     public List<CompendioDocumentoResponse> listar(String username) {
+        return listar(username, false);
+    }
+
+    public List<CompendioDocumentoResponse> listar(String username, boolean todas) {
         Persona persona = persona(username);
-        return documentos.findByVigenteTrueAndPublicadoTrueOrderByCategoriaAscTituloAsc().stream().map(d -> respuesta(d, firmas.findByDocumentoIdDocumentoAndPersonaIdPersona(d.getIdDocumento(), persona.getIdPersona()).orElse(null))).toList();
+        List<CompendioDocumento> disponibles = todas ? documentos.findByVigenteTrueOrderByCategoriaAscTituloAsc() : documentos.findByVigenteTrueAndPublicadoTrueOrderByCategoriaAscTituloAsc();
+        return disponibles.stream().map(d -> respuesta(d, firmas.findByDocumentoIdDocumentoAndPersonaIdPersona(d.getIdDocumento(), persona.getIdPersona()).orElse(null))).toList();
     }
 
     @Transactional
@@ -56,7 +61,29 @@ public class CompendioService {
         } catch (IOException ex) { throw new IllegalStateException("No se pudo guardar el documento", ex); }
     }
 
-    public Archivo descargar(Integer id) { CompendioDocumento doc = documentos.findById(id).orElseThrow(() -> new NotFoundException("Documento no encontrado")); Path path = root.resolve(doc.getRutaPrivada()).normalize(); if (!path.startsWith(root) || !Files.isReadable(path)) throw new NotFoundException("Archivo no encontrado"); return new Archivo(new FileSystemResource(path), doc.getNombreArchivo(), doc.getTipoContenido()); }
+    public Archivo descargar(Integer id) { CompendioDocumento doc = documentos.findById(id).orElseThrow(() -> new NotFoundException("Documento no encontrado")); if (!Boolean.TRUE.equals(doc.getVigente()) || !Boolean.TRUE.equals(doc.getPublicado())) throw new NotFoundException("Documento no disponible"); Path path = root.resolve(doc.getRutaPrivada()).normalize(); if (!path.startsWith(root) || !Files.isReadable(path)) throw new NotFoundException("Archivo no encontrado"); return new Archivo(new FileSystemResource(path), doc.getNombreArchivo(), doc.getTipoContenido()); }
+
+    @Transactional
+    public CompendioDocumentoResponse actualizar(String username, Integer id, CompendioActualizarRequest request) {
+        if (request == null) throw new InvalidEntryException("Los datos del documento son obligatorios");
+        CompendioDocumento doc = documentos.findById(id).orElseThrow(() -> new NotFoundException("Documento no encontrado"));
+        if (request.titulo() != null && !request.titulo().isBlank()) doc.setTitulo(request.titulo().trim());
+        if (request.categoria() != null && !request.categoria().isBlank()) doc.setCategoria(request.categoria().trim());
+        doc.setDescripcion(blank(request.descripcion()));
+        if (request.publicado() != null) doc.setPublicado(request.publicado());
+        if (request.requiereLectura() != null) doc.setRequiereLectura(request.requiereLectura());
+        if (request.requiereFirma() != null) doc.setRequiereFirma(request.requiereFirma());
+        doc = documentos.save(doc);
+        return respuesta(doc, firmas.findByDocumentoIdDocumentoAndPersonaIdPersona(id, persona(username).getIdPersona()).orElse(null));
+    }
+
+    @Transactional
+    public void eliminar(Integer id) {
+        CompendioDocumento doc = documentos.findById(id).orElseThrow(() -> new NotFoundException("Documento no encontrado"));
+        doc.setVigente(false);
+        doc.setPublicado(false);
+        documentos.save(doc);
+    }
 
     @Transactional
     public FirmaDocumentoResponse solicitarFirma(String username, Integer documentoId, String ip, String userAgent) {

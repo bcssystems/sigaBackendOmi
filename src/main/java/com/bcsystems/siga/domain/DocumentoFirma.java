@@ -3,8 +3,10 @@ package com.bcsystems.siga.domain;
 import com.bcsystems.siga.domain.en.EstadoFirmaDocumento;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.envers.Audited;
 import java.time.LocalDateTime;
 
+@Audited
 @Entity
 @Getter @Setter @Builder @NoArgsConstructor @AllArgsConstructor
 @Table(name = "documento_firma", uniqueConstraints = @UniqueConstraint(columnNames = {"id_documento", "id_persona"}))
