@@ -11,6 +11,7 @@ public interface PersonaDocumentoService {
     List<TipoDocumentoPersonaResponse> tipos();
     List<PersonaDocumentoResponse> listar(Integer personaId);
     PersonaDocumentoResponse subir(Integer personaId, String tipo, MultipartFile archivo);
+    PersonaDocumentoResponse firmar(Integer personaId, String tipo, MultipartFile firmaImagen, String ip, String userAgent);
     DocumentoArchivo descargar(Integer personaId, String tipo);
     void eliminar(Integer personaId, String tipo);
 

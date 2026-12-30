@@ -21,6 +21,9 @@ public class DocumentoFirma {
     private LocalDateTime solicitadoEn;
     private LocalDateTime firmadoEn;
     @Column(length = 64) private String hashDocumento;
+    @Column(length = 500) private String firmaImagenRuta;
+    @Column(length = 500) private String documentoFirmadoRuta;
+    @Column(length = 64) private String hashDocumentoFirmado;
     @Column(length = 80) private String ip;
     @Column(length = 500) private String userAgent;
 }

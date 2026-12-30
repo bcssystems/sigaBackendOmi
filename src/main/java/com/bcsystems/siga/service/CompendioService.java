@@ -5,8 +5,6 @@ import com.bcsystems.siga.domain.en.*;
 import com.bcsystems.siga.dto.*;
 import com.bcsystems.siga.exception.InvalidEntryException;
 import com.bcsystems.siga.exception.NotFoundException;
-import com.bcsystems.siga.mail.CorreoCuentaService;
-import com.bcsystems.siga.mail.IonosMailClient;
 import com.bcsystems.siga.repository.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
@@ -17,25 +15,21 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.file.*;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.*;
 
 @Service
 public class CompendioService {
-    private static final SecureRandom OTP_RANDOM = new SecureRandom();
     private final CompendioDocumentoRepository documentos;
     private final DocumentoFirmaRepository firmas;
     private final PersonaRepository personas;
-    private final CorreoCuentaService cuentas;
-    private final IonosMailClient mail;
     private final AuditoriaService auditoria;
     private final Path root;
 
     public CompendioService(CompendioDocumentoRepository documentos, DocumentoFirmaRepository firmas, PersonaRepository personas,
-                            CorreoCuentaService cuentas, IonosMailClient mail, AuditoriaService auditoria,
+                            AuditoriaService auditoria,
                             @Value("${app.upload.private-dir:./uploads/privados}") String uploadDir) {
-        this.documentos = documentos; this.firmas = firmas; this.personas = personas; this.cuentas = cuentas; this.mail = mail; this.auditoria = auditoria;
+        this.documentos = documentos; this.firmas = firmas; this.personas = personas; this.auditoria = auditoria;
         this.root = Paths.get(uploadDir).toAbsolutePath().normalize();
     }
 
@@ -50,13 +44,15 @@ public class CompendioService {
     }
 
     @Transactional
-    public CompendioDocumentoResponse subir(String username, String titulo, String categoria, String descripcion, boolean requiereLectura, boolean requiereFirma, MultipartFile archivo) {
+    public CompendioDocumentoResponse subir(String username, String titulo, String categoria, String descripcion, boolean requiereLectura, boolean requiereFirma, String tipoRelacionado, MultipartFile archivo) {
         if (titulo == null || titulo.isBlank() || categoria == null || categoria.isBlank()) throw new InvalidEntryException("Título y categoría son obligatorios");
         if (archivo == null || archivo.isEmpty()) throw new InvalidEntryException("Selecciona un archivo");
+        if (requiereFirma && !esPdf(archivo)) throw new InvalidEntryException("Los documentos que requieren firma deben estar en formato PDF");
         try {
             Persona persona = persona(username); Path dir = root.resolve("compendio").normalize(); if (!dir.startsWith(root)) throw new InvalidEntryException("Ruta inválida"); Files.createDirectories(dir);
             String original = Paths.get(Objects.requireNonNullElse(archivo.getOriginalFilename(), "documento")).getFileName().toString(); String stored = UUID.randomUUID() + extension(original); Path target = dir.resolve(stored).normalize(); Files.copy(archivo.getInputStream(), target, StandardCopyOption.REPLACE_EXISTING);
-            CompendioDocumento doc = CompendioDocumento.builder().titulo(titulo.trim()).categoria(categoria.trim()).descripcion(blank(descripcion)).nombreArchivo(original).nombreGuardado(stored).rutaPrivada(root.relativize(target).toString().replace('\\', '/')).tipoContenido(Objects.requireNonNullElse(archivo.getContentType(), "application/octet-stream")).tamano(archivo.getSize()).version(1).vigente(true).publicado(true).requiereLectura(requiereLectura).requiereFirma(requiereFirma).subidoPor(username).hashArchivo(hash(target)).build();
+            TipoDocumentoPersona relacionado = parseTipoRelacionado(tipoRelacionado);
+            CompendioDocumento doc = CompendioDocumento.builder().titulo(titulo.trim()).categoria(categoria.trim()).descripcion(blank(descripcion)).nombreArchivo(original).nombreGuardado(stored).rutaPrivada(root.relativize(target).toString().replace('\\', '/')).tipoContenido(Objects.requireNonNullElse(archivo.getContentType(), "application/octet-stream")).tamano(archivo.getSize()).version(1).grupoVersion(UUID.randomUUID().toString()).tipoDocumentoRelacionado(relacionado).vigente(true).publicado(true).requiereLectura(requiereLectura).requiereFirma(requiereFirma).subidoPor(username).hashArchivo(hash(target)).build();
             doc = documentos.save(doc); auditoria.registrar("COMPENDIO_DOCUMENTO", doc.getIdDocumento(), AccionAuditoria.CREACION.name(), username, "Documento publicado: " + doc.getTitulo()); return respuesta(doc, null);
         } catch (IOException ex) { throw new IllegalStateException("No se pudo guardar el documento", ex); }
     }
@@ -72,9 +68,58 @@ public class CompendioService {
         doc.setDescripcion(blank(request.descripcion()));
         if (request.publicado() != null) doc.setPublicado(request.publicado());
         if (request.requiereLectura() != null) doc.setRequiereLectura(request.requiereLectura());
+        if (Boolean.TRUE.equals(request.requiereFirma()) && !"application/pdf".equalsIgnoreCase(doc.getTipoContenido())) {
+            throw new InvalidEntryException("Los documentos que requieren firma deben estar en formato PDF");
+        }
         if (request.requiereFirma() != null) doc.setRequiereFirma(request.requiereFirma());
+        if (request.tipoDocumentoRelacionado() != null) doc.setTipoDocumentoRelacionado(parseTipoRelacionado(request.tipoDocumentoRelacionado()));
         doc = documentos.save(doc);
         return respuesta(doc, firmas.findByDocumentoIdDocumentoAndPersonaIdPersona(id, persona(username).getIdPersona()).orElse(null));
+    }
+
+    @Transactional
+    public CompendioDocumentoResponse reemplazar(String username, Integer id, String titulo, String categoria, String descripcion,
+                                                  boolean requiereLectura, boolean requiereFirma, String tipoRelacionado, MultipartFile archivo) {
+        CompendioDocumento anterior = documentos.findById(id).orElseThrow(() -> new NotFoundException("Documento no encontrado"));
+        if (archivo == null || archivo.isEmpty()) throw new InvalidEntryException("Selecciona el nuevo archivo");
+        if (requiereFirma && !esPdf(archivo)) throw new InvalidEntryException("Los documentos que requieren firma deben estar en formato PDF");
+        try {
+            Path dir = root.resolve("compendio").normalize();
+            Files.createDirectories(dir);
+            String original = Paths.get(Objects.requireNonNullElse(archivo.getOriginalFilename(), "documento")).getFileName().toString();
+            String stored = UUID.randomUUID() + extension(original);
+            Path target = dir.resolve(stored).normalize();
+            Files.copy(archivo.getInputStream(), target, StandardCopyOption.REPLACE_EXISTING);
+            String grupo = anterior.getGrupoVersion() == null ? UUID.randomUUID().toString() : anterior.getGrupoVersion();
+            int version = documentos.findByGrupoVersionOrderByVersionAsc(grupo).stream()
+                    .mapToInt(d -> d.getVersion() == null ? 0 : d.getVersion()).max()
+                    .orElse(anterior.getVersion() == null ? 0 : anterior.getVersion()) + 1;
+            anterior.setVigente(false);
+            anterior.setPublicado(false);
+            anterior.setGrupoVersion(grupo);
+            documentos.save(anterior);
+            CompendioDocumento nuevo = CompendioDocumento.builder()
+                    .titulo(blank(titulo) == null ? anterior.getTitulo() : titulo.trim())
+                    .categoria(blank(categoria) == null ? anterior.getCategoria() : categoria.trim())
+                    .descripcion(blank(descripcion))
+                    .nombreArchivo(original).nombreGuardado(stored)
+                    .rutaPrivada(root.relativize(target).toString().replace('\\', '/'))
+                    .tipoContenido(Objects.requireNonNullElse(archivo.getContentType(), "application/octet-stream"))
+                    .tamano(archivo.getSize()).version(version).grupoVersion(grupo)
+                    .tipoDocumentoRelacionado(tipoRelacionado == null ? anterior.getTipoDocumentoRelacionado() : parseTipoRelacionado(tipoRelacionado))
+                    .vigente(true).publicado(true).requiereLectura(requiereLectura).requiereFirma(requiereFirma)
+                    .subidoPor(username).hashArchivo(hash(target)).build();
+            nuevo = documentos.save(nuevo);
+            auditoria.registrar("COMPENDIO_DOCUMENTO", nuevo.getIdDocumento(), AccionAuditoria.ACTUALIZACION.name(), username, "Nueva versión publicada: v" + version);
+            return respuesta(nuevo, null);
+        } catch (IOException ex) { throw new IllegalStateException("No se pudo reemplazar el documento", ex); }
+    }
+
+    public List<CompendioDocumentoResponse> historial(Integer id) {
+        CompendioDocumento doc = documentos.findById(id).orElseThrow(() -> new NotFoundException("Documento no encontrado"));
+        String grupo = doc.getGrupoVersion();
+        List<CompendioDocumento> versiones = grupo == null ? List.of(doc) : documentos.findByGrupoVersionOrderByVersionAsc(grupo);
+        return versiones.stream().map(item -> respuesta(item, null)).toList();
     }
 
     @Transactional
@@ -85,30 +130,12 @@ public class CompendioService {
         documentos.save(doc);
     }
 
-    @Transactional
-    public FirmaDocumentoResponse solicitarFirma(String username, Integer documentoId, String ip, String userAgent) {
-        Persona persona = persona(username); CompendioDocumento doc = documentos.findById(documentoId).orElseThrow(() -> new NotFoundException("Documento no encontrado"));
-        if (!Boolean.TRUE.equals(doc.getRequiereFirma())) throw new InvalidEntryException("Este documento no requiere firma");
-        DocumentoFirma firma = firmas.findByDocumentoIdDocumentoAndPersonaIdPersona(documentoId, persona.getIdPersona()).orElseGet(DocumentoFirma::new);
-        String otp = String.format("%06d", OTP_RANDOM.nextInt(1_000_000)); firma.setDocumento(doc); firma.setPersona(persona); firma.setEstado(EstadoFirmaDocumento.OTP_ENVIADO); firma.setOtpHash(hashText(otp)); firma.setOtpExpira(LocalDateTime.now().plusMinutes(10)); firma.setIntentos(0); firma.setSolicitadoEn(LocalDateTime.now()); firma.setFirmadoEn(null); firma.setHashDocumento(doc.getHashArchivo()); firma.setIp(ip); firma.setUserAgent(userAgent); firma = firmas.save(firma);
-        var cuenta = cuentas.cuentaDe(username); mail.enviar(cuenta.getCorreo(), cuentas.passwordDe(cuenta), new IonosMailClient.CorreoEnvio(cuenta.getCorreo(), "", "", "Código para firmar: " + doc.getTitulo(), "Tu código OTP es " + otp + ". Es válido durante 10 minutos.", List.of()));
-        return firmaResponse(firma);
-    }
-
-    @Transactional
-    public FirmaDocumentoResponse confirmarFirma(String username, Integer documentoId, String otp) {
-        Persona persona = persona(username); DocumentoFirma firma = firmas.findByDocumentoIdDocumentoAndPersonaIdPersona(documentoId, persona.getIdPersona()).orElseThrow(() -> new InvalidEntryException("No existe una firma pendiente"));
-        if (firma.getEstado() != EstadoFirmaDocumento.OTP_ENVIADO || firma.getOtpExpira() == null || firma.getOtpExpira().isBefore(LocalDateTime.now())) { firma.setEstado(EstadoFirmaDocumento.EXPIRADO); firmas.save(firma); throw new InvalidEntryException("El código OTP expiró"); }
-        if (otp == null || !hashText(otp.trim()).equals(firma.getOtpHash())) { firma.setIntentos(firma.getIntentos() + 1); if (firma.getIntentos() >= 5) firma.setEstado(EstadoFirmaDocumento.RECHAZADO); firmas.save(firma); throw new InvalidEntryException("Código OTP incorrecto"); }
-        firma.setEstado(EstadoFirmaDocumento.FIRMADO); firma.setFirmadoEn(LocalDateTime.now()); firma.setOtpHash(null); firmas.save(firma); auditoria.registrar("DOCUMENTO_FIRMA", firma.getIdFirma(), AccionAuditoria.CREACION.name(), username, "Documento firmado: " + firma.getDocumento().getTitulo()); return firmaResponse(firma);
-    }
-
     private Persona persona(String username) { return personas.findByUsuarioIgnoreCase(username).orElseThrow(() -> new NotFoundException("Usuario no encontrado")); }
     private String blank(String s) { return s == null || s.isBlank() ? null : s.trim(); }
     private String extension(String name) { int i = name.lastIndexOf('.'); return i >= 0 ? name.substring(i).replaceAll("[^a-zA-Z0-9.]", "") : ""; }
     private String hash(Path path) throws IOException { try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))); } catch (Exception e) { throw new IOException("No se pudo calcular hash", e); } }
-    private String hashText(String value) { try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))); } catch (Exception e) { throw new IllegalStateException(e); } }
-    private CompendioDocumentoResponse respuesta(CompendioDocumento d, DocumentoFirma f) { return new CompendioDocumentoResponse(d.getIdDocumento(), d.getTitulo(), d.getCategoria(), d.getDescripcion(), d.getNombreArchivo(), d.getTipoContenido(), d.getTamano(), d.getVersion(), d.getRequiereLectura(), d.getRequiereFirma(), d.getSubidoPor(), d.getFechaPublicacion(), "/api/v1/rh/compendio/" + d.getIdDocumento() + "/descarga", f == null ? null : f.getEstado().name()); }
-    private FirmaDocumentoResponse firmaResponse(DocumentoFirma f) { return new FirmaDocumentoResponse(f.getIdFirma(), f.getDocumento().getIdDocumento(), f.getEstado(), f.getSolicitadoEn(), f.getFirmadoEn()); }
+    private CompendioDocumentoResponse respuesta(CompendioDocumento d, DocumentoFirma f) { return new CompendioDocumentoResponse(d.getIdDocumento(), d.getTitulo(), d.getCategoria(), d.getDescripcion(), d.getNombreArchivo(), d.getTipoContenido(), d.getTamano(), d.getVersion(), d.getVigente(), d.getRequiereLectura(), d.getRequiereFirma(), d.getSubidoPor(), d.getFechaPublicacion(), "/api/v1/rh/compendio/" + d.getIdDocumento() + "/descarga", f == null ? null : f.getEstado().name(), d.getTipoDocumentoRelacionado() == null ? null : d.getTipoDocumentoRelacionado().name()); }
+    private TipoDocumentoPersona parseTipoRelacionado(String value) { if (value == null || value.isBlank()) return null; try { return TipoDocumentoPersona.valueOf(value.trim().toUpperCase(Locale.ROOT)); } catch (IllegalArgumentException ex) { throw new InvalidEntryException("Tipo de documento privado inválido"); } }
+    private boolean esPdf(MultipartFile archivo) { String nombre = Objects.requireNonNullElse(archivo.getOriginalFilename(), "").toLowerCase(Locale.ROOT); return nombre.endsWith(".pdf") || "application/pdf".equalsIgnoreCase(archivo.getContentType()); }
     public record Archivo(Resource recurso, String nombre, String tipoContenido) {}
 }

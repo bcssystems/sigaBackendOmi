@@ -23,23 +23,30 @@ public class PersonaDocumentoController {
     public PersonaDocumentoController(PersonaDocumentoService service) { this.service = service; }
 
     @GetMapping("/documentos/tipos")
-    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_VER')")
+    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_VER') or hasAuthority('RH_COMPENDIO_FIRMAR')")
     public ResponseEntity<List<TipoDocumentoPersonaResponse>> tipos() { return ResponseEntity.ok(service.tipos()); }
 
     @GetMapping("/{personaId}/documentos")
-    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_VER')")
+    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_VER') or hasAuthority('RH_COMPENDIO_FIRMAR')")
     public ResponseEntity<List<PersonaDocumentoResponse>> listar(@PathVariable Integer personaId) { return ResponseEntity.ok(service.listar(personaId)); }
 
     @PostMapping(value = "/{personaId}/documentos", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_SUBIR')")
+    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_SUBIR') or hasAuthority('RH_COMPENDIO_FIRMAR')")
     public ResponseEntity<PersonaDocumentoResponse> subir(@PathVariable Integer personaId,
                                                           @RequestParam String tipo,
                                                           @RequestPart("archivo") MultipartFile archivo) {
         return ResponseEntity.ok(service.subir(personaId, tipo, archivo));
     }
 
+    @PostMapping(value = "/{personaId}/documentos/{tipo}/firmar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_SUBIR') or hasAuthority('RH_COMPENDIO_FIRMAR')")
+    public ResponseEntity<PersonaDocumentoResponse> firmar(@PathVariable Integer personaId, @PathVariable String tipo,
+                                                            @RequestPart("firma") MultipartFile firma, jakarta.servlet.http.HttpServletRequest request) {
+        return ResponseEntity.ok(service.firmar(personaId, tipo, firma, request.getRemoteAddr(), request.getHeader("User-Agent")));
+    }
+
     @GetMapping("/{personaId}/documentos/{tipo}/descarga")
-    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_VER')")
+    @PreAuthorize("hasAuthority('PERSONAS_DOCUMENTOS_VER') or hasAuthority('RH_COMPENDIO_FIRMAR')")
     public ResponseEntity<Resource> descargar(@PathVariable Integer personaId, @PathVariable String tipo) {
         PersonaDocumentoService.DocumentoArchivo archivo = service.descargar(personaId, tipo);
         MediaType mediaType;

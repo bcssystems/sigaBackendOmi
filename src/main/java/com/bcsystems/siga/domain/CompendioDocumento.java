@@ -1,5 +1,6 @@
 package com.bcsystems.siga.domain;
 
+import com.bcsystems.siga.domain.en.TipoDocumentoPersona;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -27,5 +28,7 @@ public class CompendioDocumento {
     @Column(nullable = false) @Builder.Default private Boolean requiereFirma = false;
     @Column(nullable = false, length = 180) private String subidoPor;
     @Column(nullable = false, length = 64) private String hashArchivo;
+    @Column(length = 36) private String grupoVersion;
+    @Enumerated(EnumType.STRING) @Column(length = 50) private TipoDocumentoPersona tipoDocumentoRelacionado;
     @CreationTimestamp @Column(nullable = false, updatable = false) private LocalDateTime fechaPublicacion;
 }

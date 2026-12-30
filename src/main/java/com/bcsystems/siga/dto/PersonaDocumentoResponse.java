@@ -13,5 +13,9 @@ public record PersonaDocumentoResponse(
         long tamano,
         LocalDateTime fechaActualizacion,
         String actualizadoPor,
-        String descargaUrl
+        String descargaUrl,
+        Integer documentoCompendioId,
+        String documentoCompendioTitulo,
+        boolean firmaRequerida,
+        String firmaEstado
 ) {}

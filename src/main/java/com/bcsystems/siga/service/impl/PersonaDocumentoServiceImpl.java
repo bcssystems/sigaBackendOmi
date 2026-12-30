@@ -2,7 +2,10 @@ package com.bcsystems.siga.service.impl;
 
 import com.bcsystems.siga.domain.Persona;
 import com.bcsystems.siga.domain.PersonaDocumento;
+import com.bcsystems.siga.domain.CompendioDocumento;
+import com.bcsystems.siga.domain.DocumentoFirma;
 import com.bcsystems.siga.domain.en.AccionAuditoria;
+import com.bcsystems.siga.domain.en.EstadoFirmaDocumento;
 import com.bcsystems.siga.domain.en.TipoDocumentoPersona;
 import com.bcsystems.siga.dto.PersonaDocumentoResponse;
 import com.bcsystems.siga.dto.TipoDocumentoPersonaResponse;
@@ -10,6 +13,8 @@ import com.bcsystems.siga.exception.InvalidEntryException;
 import com.bcsystems.siga.exception.NotFoundException;
 import com.bcsystems.siga.repository.PersonaDocumentoRepository;
 import com.bcsystems.siga.repository.PersonaRepository;
+import com.bcsystems.siga.repository.CompendioDocumentoRepository;
+import com.bcsystems.siga.repository.DocumentoFirmaRepository;
 import com.bcsystems.siga.service.AuditoriaService;
 import com.bcsystems.siga.service.PersonaDocumentoService;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,6 +37,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import com.itextpdf.io.image.ImageDataFactory;
+import com.itextpdf.kernel.pdf.PdfDocument;
+import com.itextpdf.kernel.pdf.PdfReader;
+import com.itextpdf.kernel.pdf.PdfWriter;
+import com.itextpdf.layout.Document;
+import com.itextpdf.layout.element.Image;
+import com.itextpdf.layout.element.Paragraph;
+import com.itextpdf.layout.Canvas;
 
 @Service
 public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
@@ -40,15 +53,21 @@ public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
 
     private final PersonaRepository personaRepository;
     private final PersonaDocumentoRepository documentoRepository;
+    private final CompendioDocumentoRepository compendioRepository;
+    private final DocumentoFirmaRepository firmaRepository;
     private final AuditoriaService auditoriaService;
     private final Path privateRoot;
 
     public PersonaDocumentoServiceImpl(PersonaRepository personaRepository,
                                        PersonaDocumentoRepository documentoRepository,
+                                       CompendioDocumentoRepository compendioRepository,
+                                       DocumentoFirmaRepository firmaRepository,
                                        AuditoriaService auditoriaService,
                                        @Value("${app.upload.private-dir:./uploads/privados}") String uploadDir) {
         this.personaRepository = personaRepository;
         this.documentoRepository = documentoRepository;
+        this.compendioRepository = compendioRepository;
+        this.firmaRepository = firmaRepository;
         this.auditoriaService = auditoriaService;
         this.privateRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
     }
@@ -62,9 +81,12 @@ public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
 
     @Override
     public List<PersonaDocumentoResponse> listar(Integer personaId) {
-        validarPersona(personaId);
-        return documentoRepository.findByPersonaIdPersonaOrderByTipoAsc(personaId).stream()
-                .map(this::toResponse).collect(Collectors.toList());
+        Persona persona = validarPersona(personaId);
+        var existentes = documentoRepository.findByPersonaIdPersonaOrderByTipoAsc(personaId).stream()
+                .collect(Collectors.toMap(PersonaDocumento::getTipo, value -> value));
+        return TipoDocumentoPersona.valores().stream()
+                .map(tipo -> toResponse(persona, tipo, existentes.get(tipo)))
+                .collect(Collectors.toList());
     }
 
     @Override
@@ -72,6 +94,10 @@ public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
     public PersonaDocumentoResponse subir(Integer personaId, String tipoTexto, MultipartFile archivo) {
         Persona persona = validarPersona(personaId);
         TipoDocumentoPersona tipo = parseTipo(tipoTexto);
+        CompendioDocumento vinculado = compendioRepository.findFirstByTipoDocumentoRelacionadoAndVigenteTrueAndPublicadoTrue(tipo).orElse(null);
+        if (vinculado != null && Boolean.TRUE.equals(vinculado.getRequiereFirma())) {
+            throw new InvalidEntryException("Este documento se firma desde el botón 'Firmar documento'");
+        }
         validarArchivo(archivo);
 
         Path destino = null;
@@ -117,6 +143,73 @@ public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
     }
 
     @Override
+    @Transactional
+    public PersonaDocumentoResponse firmar(Integer personaId, String tipoTexto, MultipartFile firmaImagen, String ip, String userAgent) {
+        Persona persona = validarPersona(personaId);
+        TipoDocumentoPersona tipo = parseTipo(tipoTexto);
+        if (firmaImagen == null || firmaImagen.isEmpty()) throw new InvalidEntryException("Dibuja tu firma antes de continuar");
+        if (firmaImagen.getSize() > 2L * 1024L * 1024L) throw new InvalidEntryException("La imagen de la firma no puede superar 2 MB");
+
+        CompendioDocumento compendio = compendioRepository
+                .findFirstByTipoDocumentoRelacionadoAndVigenteTrueAndPublicadoTrue(tipo)
+                .orElseThrow(() -> new InvalidEntryException("No hay un documento institucional vigente para firmar"));
+        if (!Boolean.TRUE.equals(compendio.getRequiereFirma())) throw new InvalidEntryException("Este documento no requiere firma");
+        if (!"application/pdf".equalsIgnoreCase(compendio.getTipoContenido())) {
+            throw new InvalidEntryException("Los documentos firmables deben estar en formato PDF");
+        }
+
+        Path fuente = rutaSegura(compendio.getRutaPrivada());
+        if (!Files.isReadable(fuente)) throw new NotFoundException("Archivo institucional no encontrado");
+        Path carpeta = privateRoot.resolve(Paths.get("personas", String.valueOf(personaId), tipo.name().toLowerCase(Locale.ROOT))).normalize();
+        if (!carpeta.startsWith(privateRoot)) throw new InvalidEntryException("Ruta de documentos inválida");
+        Path firmaPath = carpeta.resolve("firma-" + UUID.randomUUID() + ".png").normalize();
+        Path firmadoPath = carpeta.resolve("documento-firmado-v" + compendio.getVersion() + "-" + UUID.randomUUID() + ".pdf").normalize();
+        String rutaAnterior = null;
+        try {
+            Files.createDirectories(carpeta);
+            Files.copy(firmaImagen.getInputStream(), firmaPath, StandardCopyOption.REPLACE_EXISTING);
+            estamparFirma(fuente, firmadoPath, firmaPath, persona, compendio);
+
+            PersonaDocumento documento = documentoRepository.findByPersonaIdPersonaAndTipo(personaId, tipo)
+                    .orElse(PersonaDocumento.builder().persona(persona).tipo(tipo).build());
+            rutaAnterior = documento.getRutaPrivada();
+            documento.setRutaPrivada(privateRoot.relativize(firmadoPath).toString().replace('\\', '/'));
+            documento.setNombreArchivo(tipo.name().toLowerCase(Locale.ROOT) + "-firmado-v" + compendio.getVersion() + ".pdf");
+            documento.setTipoContenido("application/pdf");
+            documento.setTamano(Files.size(firmadoPath));
+            documento.setFechaActualizacion(LocalDateTime.now());
+            documento.setActualizadoPor(usuarioActual());
+            documento = documentoRepository.save(documento);
+
+            DocumentoFirma firma = firmaRepository.findByDocumentoIdDocumentoAndPersonaIdPersona(compendio.getIdDocumento(), personaId)
+                    .orElseGet(DocumentoFirma::new);
+            firma.setDocumento(compendio);
+            firma.setPersona(persona);
+            firma.setEstado(EstadoFirmaDocumento.FIRMADO);
+            firma.setOtpHash(null);
+            firma.setOtpExpira(null);
+            firma.setIntentos(0);
+            firma.setSolicitadoEn(LocalDateTime.now());
+            firma.setFirmadoEn(LocalDateTime.now());
+            firma.setHashDocumento(compendio.getHashArchivo());
+            firma.setFirmaImagenRuta(privateRoot.relativize(firmaPath).toString().replace('\\', '/'));
+            firma.setDocumentoFirmadoRuta(privateRoot.relativize(firmadoPath).toString().replace('\\', '/'));
+            firma.setHashDocumentoFirmado(hash(firmadoPath));
+            firma.setIp(ip);
+            firma.setUserAgent(userAgent);
+            firmaRepository.save(firma);
+
+            borrarArchivo(rutaAnterior);
+            auditoriaService.registrar("DOCUMENTO_FIRMA", compendio.getIdDocumento(), AccionAuditoria.CREACION.name(), usuarioActual(), "Documento firmado: " + compendio.getTitulo());
+            return toResponse(documento);
+        } catch (IOException ex) {
+            borrarArchivoNuevo(firmadoPath, false);
+            borrarArchivoNuevo(firmaPath, false);
+            throw new RuntimeException("No se pudo generar el documento firmado: " + ex.getMessage(), ex);
+        }
+    }
+
+    @Override
     public DocumentoArchivo descargar(Integer personaId, String tipoTexto) {
         validarPersona(personaId);
         TipoDocumentoPersona tipo = parseTipo(tipoTexto);
@@ -142,7 +235,14 @@ public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
     }
 
     private Persona validarPersona(Integer id) {
-        return personaRepository.findById(id).orElseThrow(() -> new NotFoundException("Usuario no encontrado con id: " + id));
+        Persona persona = personaRepository.findById(id).orElseThrow(() -> new NotFoundException("Usuario no encontrado con id: " + id));
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean expedienteAdmin = auth != null && auth.getAuthorities().stream().anyMatch(a ->
+                "PERSONAS_DOCUMENTOS_VER".equals(a.getAuthority()) || "PERSONAS_DOCUMENTOS_SUBIR".equals(a.getAuthority()));
+        if (!expedienteAdmin && (auth == null || persona.getUsuario() == null || !persona.getUsuario().equalsIgnoreCase(auth.getName()))) {
+            throw new InvalidEntryException("Solo puedes gestionar tu propio expediente");
+        }
+        return persona;
     }
 
     private TipoDocumentoPersona parseTipo(String value) {
@@ -228,9 +328,45 @@ public class PersonaDocumentoServiceImpl implements PersonaDocumentoService {
     }
 
     private PersonaDocumentoResponse toResponse(PersonaDocumento d) {
-        return new PersonaDocumentoResponse(d.getIdPersonaDocumento(), d.getPersona().getIdPersona(), d.getTipo().name(),
-                d.getTipo().getEtiqueta(), d.getTipo().isOpcional(), d.getNombreArchivo(), d.getTipoContenido(), d.getTamano(),
-                d.getFechaActualizacion(), d.getActualizadoPor(), "/api/v1/personas/" + d.getPersona().getIdPersona() + "/documentos/" + d.getTipo().name() + "/descarga");
+        return toResponse(d.getPersona(), d.getTipo(), d);
+    }
+
+    private PersonaDocumentoResponse toResponse(Persona persona, TipoDocumentoPersona tipo, PersonaDocumento d) {
+        CompendioDocumento compendio = compendioRepository
+                .findFirstByTipoDocumentoRelacionadoAndVigenteTrueAndPublicadoTrue(tipo).orElse(null);
+        DocumentoFirma firma = compendio == null ? null : firmaRepository
+                .findByDocumentoIdDocumentoAndPersonaIdPersona(compendio.getIdDocumento(), persona.getIdPersona()).orElse(null);
+        return new PersonaDocumentoResponse(
+                d == null ? null : d.getIdPersonaDocumento(), persona.getIdPersona(), tipo.name(), tipo.getEtiqueta(), tipo.isOpcional(),
+                d == null ? null : d.getNombreArchivo(), d == null ? null : d.getTipoContenido(), d == null || d.getTamano() == null ? 0L : d.getTamano(),
+                d == null ? null : d.getFechaActualizacion(), d == null ? null : d.getActualizadoPor(),
+                d == null ? null : "/api/v1/personas/" + persona.getIdPersona() + "/documentos/" + tipo.name() + "/descarga",
+                compendio == null ? null : compendio.getIdDocumento(), compendio == null ? null : compendio.getTitulo(),
+                compendio != null && Boolean.TRUE.equals(compendio.getRequiereFirma()), firma == null ? null : firma.getEstado().name());
+    }
+
+    private void estamparFirma(Path fuente, Path destino, Path firmaPath, Persona persona, CompendioDocumento compendio) throws IOException {
+        try (PdfDocument pdf = new PdfDocument(new PdfReader(fuente.toFile()), new PdfWriter(destino.toFile()))) {
+            int pageNumber = pdf.getNumberOfPages();
+            var page = pdf.getPage(pageNumber);
+            var pageSize = page.getPageSize();
+            Image image = new Image(ImageDataFactory.create(firmaPath.toAbsolutePath().toString()))
+                    .scaleToFit(180, 65).setFixedPosition(pageNumber, pageSize.getLeft() + 54, pageSize.getBottom() + 58);
+            Canvas canvas = new Canvas(page, pageSize);
+            canvas.add(image);
+            canvas.add(new Paragraph("Firma de " + persona.getNombre() + " " + persona.getApellido() + " · " + compendio.getTitulo() + " v" + compendio.getVersion())
+                    .setFontSize(7).setFixedPosition(pageSize.getLeft() + 54, pageSize.getBottom() + 45, 300));
+            canvas.close();
+        } catch (Exception ex) {
+            if (ex instanceof IOException io) throw io;
+            throw new IOException("No se pudo estampar la firma", ex);
+        }
+    }
+
+    private String hash(Path path) throws IOException {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)));
+        } catch (Exception ex) { throw new IOException("No se pudo calcular el hash", ex); }
     }
 
     private String usuarioActual() {
