@@ -6,12 +6,29 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.Map;
 import com.bcsystems.siga.mail.IonosMailClient;
 
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @Value("${app.upload.max-size:50MB}")
+    private String maxUploadSize;
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, String>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        String limit = maxUploadSize == null || maxUploadSize.isBlank() ? "50MB" : maxUploadSize;
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(Map.of(
+                        "error", "Archivo demasiado grande",
+                        "code", "FILE_TOO_LARGE",
+                        "maxSize", limit,
+                        "message", "El archivo o la solicitud supera el límite máximo permitido de " + limit + "."
+                ));
+    }
 
     @ExceptionHandler(NotFoundException.class)
     public ResponseEntity<Map<String, String>> handleNotFound(NotFoundException ex) {
