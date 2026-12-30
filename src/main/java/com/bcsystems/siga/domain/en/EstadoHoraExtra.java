@@ -1,2 +1,2 @@
 package com.bcsystems.siga.domain.en;
-public enum EstadoHoraExtra { PENDIENTE, APROBADA, RECHAZADA, PAGADA, COMPENSADA, CANCELADA }
+public enum EstadoHoraExtra { ACUMULADA, PENDIENTE, APROBADA, RECHAZADA, PAGADA, COMPENSADA, CANCELADA }

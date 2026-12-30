@@ -13,5 +13,6 @@ public class Puesto {
     private Integer idPuesto;
     @Column(nullable = false, unique = true, length = 120) private String nombre;
     @Column(length = 255) private String descripcion;
+    @ManyToOne(fetch = FetchType.EAGER) @JoinColumn(name = "id_area") private AreaOrganizacional area;
     @Column(nullable = false) @Builder.Default private Boolean activo = true;
 }

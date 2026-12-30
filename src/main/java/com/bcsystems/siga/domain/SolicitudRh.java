@@ -7,6 +7,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.envers.Audited;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,6 +26,7 @@ public class SolicitudRh {
     private LocalDate fechaInicio;
     private LocalDate fechaFin;
     private Integer minutos;
+    @Column(precision = 12, scale = 2) private BigDecimal montoEstimado;
     @Lob private String datosJson;
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 24) @Builder.Default private EstadoSolicitudRh estado = EstadoSolicitudRh.PENDIENTE_APROBACION;
     @CreationTimestamp @Column(nullable = false, updatable = false) private LocalDateTime creadoEn;

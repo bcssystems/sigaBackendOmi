@@ -6,4 +6,5 @@ import java.util.Optional;
 public interface FlujoAprobacionRepository extends JpaRepository<FlujoAprobacion, Integer> {
     List<FlujoAprobacion> findByActivoTrueOrderByNombreAsc();
     Optional<FlujoAprobacion> findByCodigoIgnoreCase(String codigo);
+    Optional<FlujoAprobacion> findFirstByTipoSolicitudIgnoreCaseAndActivoTrueOrderByIdFlujoDesc(String tipoSolicitud);
 }

@@ -20,14 +20,14 @@ import java.util.*;
 @Service
 public class AsistenciaLaboralService {
     private final PersonaRepository personas; private final AsistenciaRepository asistencias; private final MarcajeRepository marcajes;
-    private final EvidenciaAsistenciaRepository evidencias; private final DeduccionRepository deducciones; private final com.bcsystems.siga.repository.SucursalRepository sucursales; private final UsuarioHorarioRepository asignaciones;
+    private final EvidenciaAsistenciaRepository evidencias; private final DeduccionRepository deducciones; private final HoraExtraRepository horasExtras; private final com.bcsystems.siga.repository.SucursalRepository sucursales; private final UsuarioHorarioRepository asignaciones;
     private final HorarioLaboralService horarios; private final ConfiguracionService configuracion; private final Path uploadDir; private final ZoneId attendanceZone;
     public AsistenciaLaboralService(PersonaRepository personas, AsistenciaRepository asistencias, MarcajeRepository marcajes,
-                                     EvidenciaAsistenciaRepository evidencias, DeduccionRepository deducciones, com.bcsystems.siga.repository.SucursalRepository sucursales, UsuarioHorarioRepository asignaciones,
+                                     EvidenciaAsistenciaRepository evidencias, DeduccionRepository deducciones, HoraExtraRepository horasExtras, com.bcsystems.siga.repository.SucursalRepository sucursales, UsuarioHorarioRepository asignaciones,
                                     HorarioLaboralService horarios, ConfiguracionService configuracion,
                                      @Value("${app.attendance.upload.dir:./uploads/privados/asistencias}") String uploadDir,
                                      @Value("${app.attendance.time-zone:America/Mexico_City}") String timeZone) {
-        this.personas=personas; this.asistencias=asistencias; this.marcajes=marcajes; this.evidencias=evidencias; this.deducciones=deducciones; this.sucursales=sucursales; this.asignaciones=asignaciones; this.horarios=horarios; this.configuracion=configuracion; this.uploadDir=Paths.get(uploadDir).toAbsolutePath().normalize(); this.attendanceZone=ZoneId.of(timeZone);
+        this.personas=personas; this.asistencias=asistencias; this.marcajes=marcajes; this.evidencias=evidencias; this.deducciones=deducciones; this.horasExtras=horasExtras; this.sucursales=sucursales; this.asignaciones=asignaciones; this.horarios=horarios; this.configuracion=configuracion; this.uploadDir=Paths.get(uploadDir).toAbsolutePath().normalize(); this.attendanceZone=ZoneId.of(timeZone);
     }
     private Persona persona(String username) { return personas.findByUsuarioIgnoreCase(username).orElseThrow(() -> new NotFoundException("Usuario no encontrado")); }
     private int intConfig(String key, int def) { return configuracion.getValorInt(key, def); }
@@ -63,6 +63,7 @@ public class AsistenciaLaboralService {
         if(tipo==TipoMarcaje.ENTRADA) attendance.setMinutosRetardo(calcularMinutosRetardo(schedule.getEntrada(), now.toLocalTime(), intConfig("asistenciaToleranciaEntrada",0)));
         else attendance.setMinutosSalidaTemprana(calcularMinutosSalidaTemprana(schedule.getSalida(), now.toLocalTime(), intConfig("asistenciaToleranciaSalida",0)));
         asistencias.save(attendance);
+        if (tipo == TipoMarcaje.SALIDA) registrarHorasExtra(attendance, schedule, now);
         return new MarcajeResponse(attendance.getIdAsistencia(),mark.getIdMarcaje(),tipo,now,attendance.getEntrada(),attendance.getSalida(),mark.getDistanciaMetros(),mark.getEstadoUbicacion().name(),attendance.getEstado().name(),!inside,closest==null?null:closest.getNombre());
     }
     public static int calcularMinutosRetardo(LocalTime entradaProgramada, LocalTime entradaReal, int tolerancia) {
@@ -72,6 +73,15 @@ public class AsistenciaLaboralService {
     public static int calcularMinutosSalidaTemprana(LocalTime salidaProgramada, LocalTime salidaReal, int tolerancia) {
         if (salidaProgramada == null || salidaReal == null || !salidaReal.isBefore(salidaProgramada)) return 0;
         return (int) Math.max(0, Duration.between(salidaReal, salidaProgramada).toMinutes() - Math.max(0, tolerancia));
+    }
+    public static int calcularMinutosHoraExtra(LocalTime salidaProgramada, LocalTime salidaReal) {
+        if (salidaProgramada == null || salidaReal == null || !salidaReal.isAfter(salidaProgramada)) return 0;
+        return (int) Duration.between(salidaProgramada, salidaReal).toMinutes();
+    }
+    private void registrarHorasExtra(Asistencia attendance, HorarioDia schedule, LocalDateTime salidaReal) {
+        int minutos = calcularMinutosHoraExtra(schedule.getSalida(), salidaReal.toLocalTime());
+        if (minutos <= 0 || horasExtras.findByAsistenciaIdAsistencia(attendance.getIdAsistencia()).isPresent()) return;
+        horasExtras.save(HoraExtra.builder().persona(attendance.getPersona()).asistencia(attendance).fecha(attendance.getFecha()).minutos(minutos).minutosUtilizados(0).motivo("Generada automáticamente por salida posterior al horario").estado(EstadoHoraExtra.ACUMULADA).build());
     }
     private void guardarEvidencia(MultipartFile file, Marcaje mark, LocalDateTime now){try{Files.createDirectories(uploadDir);String ext=".jpg";String original=file.getOriginalFilename();if(original!=null&&original.lastIndexOf('.')>=0)ext=original.substring(original.lastIndexOf('.')).replaceAll("[^a-zA-Z0-9.]","");String name=UUID.randomUUID()+ext;Path target=uploadDir.resolve(name).normalize();if(!target.startsWith(uploadDir))throw new IOException("Ruta inválida");file.transferTo(target);evidencias.save(EvidenciaAsistencia.builder().marcaje(mark).nombreArchivo(name).rutaArchivo(target.toString()).creadoEn(now).build());}catch(IOException e){throw new IllegalStateException("No se pudo guardar la evidencia",e);}}
     public List<Asistencia> propias(String username){return asistencias.findByPersonaIdPersonaOrderByFechaDesc(persona(username).getIdPersona());}

@@ -43,6 +43,7 @@ public class RhController {
     @PostMapping("/solicitudes/{id}/cancelar") @PreAuthorize("hasAuthority('RH_SOLICITUDES_CREAR')") public Object cancelar(Authentication a, @PathVariable Integer id) { return service.cancelarSolicitud(a.getName(), id); }
 
     @GetMapping("/horas-extras") @PreAuthorize("hasAuthority('RH_HORAS_EXTRAS_VER')") public Object horasExtras(Authentication a, @RequestParam(defaultValue = "false") boolean todas) { return service.listarHorasExtras(a.getName(), todas && (tiene(a, "RH_HORAS_EXTRAS_ADMIN") || tiene(a, "RH_HORAS_EXTRAS_APROBAR"))); }
+    @GetMapping("/horas-extras/saldo") @PreAuthorize("hasAuthority('RH_HORAS_EXTRAS_VER')") public Object saldoHorasExtras(Authentication a) { return service.saldoHorasExtras(a.getName()); }
     @PostMapping("/horas-extras") @PreAuthorize("hasAuthority('RH_HORAS_EXTRAS_CREAR')") public Object crearHoraExtra(Authentication a, @RequestBody HoraExtraRequest r) { return ResponseEntity.status(HttpStatus.CREATED).body(service.crearHoraExtra(a.getName(), r)); }
     @PutMapping("/horas-extras/{id}") @PreAuthorize("hasAuthority('RH_HORAS_EXTRAS_CREAR')") public Object editarHoraExtra(Authentication a, @PathVariable Integer id, @RequestBody HoraExtraRequest r) { return service.actualizarHoraExtra(a.getName(), id, r); }
     @DeleteMapping("/horas-extras/{id}") @PreAuthorize("hasAuthority('RH_HORAS_EXTRAS_CREAR')") public ResponseEntity<Void> eliminarHoraExtra(Authentication a, @PathVariable Integer id) { service.eliminarHoraExtra(a.getName(), id); return ResponseEntity.noContent().build(); }
