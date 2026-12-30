@@ -70,6 +70,17 @@ public class IonosMailClient {
                 String fullName = folder.getFullName();
                 result.add(new MailFolder(fullName, etiquetaCarpeta(fullName), total, Math.max(0, unread), esCarpetaSistema(fullName)));
             }
+            if (result.stream().noneMatch(folder -> esCarpetaArchivo(folder.nombre()))) {
+                try {
+                    Folder archive = store.getFolder("Archive");
+                    if (!archive.exists()) archive.create(Folder.HOLDS_MESSAGES);
+                    if (archive.exists()) {
+                        result.add(new MailFolder(archive.getFullName(), etiquetaCarpeta(archive.getFullName()), Math.max(0, archive.getMessageCount()), Math.max(0, archive.getUnreadMessageCount()), true));
+                    }
+                } catch (MessagingException ignored) {
+                    // Algunas cuentas no permiten crear carpetas IMAP; se conservan las carpetas disponibles.
+                }
+            }
             result.sort(Comparator.comparingInt((MailFolder f) -> prioridadCarpeta(f.nombre)).thenComparing(MailFolder::nombre, String.CASE_INSENSITIVE_ORDER));
             return result;
         } catch (MessagingException ex) {
@@ -483,9 +494,10 @@ public class IonosMailClient {
     private LocalDateTime fecha(Message message) throws MessagingException { Date date = message.getReceivedDate() != null ? message.getReceivedDate() : message.getSentDate(); return date == null ? null : LocalDateTime.ofInstant(date.toInstant(), ZoneId.systemDefault()); }
     private String vistaPrevia(String body) { String value = body == null ? "" : body.replaceAll("\\s+", " ").trim(); return value.length() > 140 ? value.substring(0, 140) + "…" : value; }
     private boolean coincide(MailSummary row, String search) { if (search == null || search.isBlank()) return true; String q = search.toLowerCase(Locale.ROOT); return (row.asunto() + " " + row.remitente() + " " + row.remitenteNombre() + " " + row.vistaPrevia()).toLowerCase(Locale.ROOT).contains(q); }
-    private int prioridadCarpeta(String name) { String n = name.toLowerCase(Locale.ROOT); if (n.equals("inbox") || n.endsWith("/inbox")) return 0; if (n.contains("sent") || n.contains("enviado")) return 1; if (n.contains("draft") || n.contains("borrador")) return 2; if (n.contains("trash") || n.contains("papel")) return 3; return 4; }
-    private boolean esCarpetaSistema(String name) { String n = name.toLowerCase(Locale.ROOT); return n.equals("inbox") || n.contains("sent") || n.contains("draft") || n.contains("trash") || n.contains("spam") || n.contains("papel"); }
-    private String etiquetaCarpeta(String name) { String n = name.toLowerCase(Locale.ROOT); if (n.equals("inbox")) return "Bandeja de entrada"; if (n.contains("sent") || n.contains("enviado")) return "Enviados"; if (n.contains("draft") || n.contains("borrador")) return "Borradores"; if (n.contains("trash") || n.contains("papel")) return "Papelera"; if (n.contains("spam")) return "Spam"; int slash = name.lastIndexOf('/'); return slash >= 0 ? name.substring(slash + 1) : name; }
+    private int prioridadCarpeta(String name) { String n = name.toLowerCase(Locale.ROOT); if (n.equals("inbox") || n.endsWith("/inbox")) return 0; if (n.contains("sent") || n.contains("enviado")) return 1; if (n.contains("draft") || n.contains("borrador")) return 2; if (esCarpetaArchivo(name)) return 3; if (n.contains("trash") || n.contains("papel")) return 4; if (n.contains("spam")) return 5; return 6; }
+    private boolean esCarpetaArchivo(String name) { String n = name.toLowerCase(Locale.ROOT); return n.contains("archive") || n.contains("archiv"); }
+    private boolean esCarpetaSistema(String name) { String n = name.toLowerCase(Locale.ROOT); return n.equals("inbox") || n.contains("sent") || n.contains("draft") || esCarpetaArchivo(name) || n.contains("trash") || n.contains("spam") || n.contains("papel"); }
+    private String etiquetaCarpeta(String name) { String n = name.toLowerCase(Locale.ROOT); if (n.equals("inbox")) return "Bandeja de entrada"; if (n.contains("sent") || n.contains("enviado")) return "Enviados"; if (n.contains("draft") || n.contains("borrador")) return "Borradores"; if (esCarpetaArchivo(name)) return "Archivados"; if (n.contains("trash") || n.contains("papel")) return "Papelera"; if (n.contains("spam")) return "Spam"; int slash = name.lastIndexOf('/'); return slash >= 0 ? name.substring(slash + 1) : name; }
     private void cerrar(Store store) { try { if (store != null && store.isConnected()) store.close(); } catch (MessagingException ignored) {} }
     private void cerrar(Folder folder) { try { if (folder != null && folder.isOpen()) folder.close(false); } catch (MessagingException ignored) {} }
 
